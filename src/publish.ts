@@ -133,6 +133,8 @@ export interface SummaryInput {
   usage: Usage;
   providers: string[];
   incremental: boolean;
+  /** Pre-rendered overview sections (change table, sequence diagram). */
+  overview?: string[];
 }
 
 export function formatSummary(i: SummaryInput): string {
@@ -152,6 +154,7 @@ export function formatSummary(i: SummaryInput): string {
   }
   if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
   if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", …" : ""}`);
+  if (i.overview?.length) lines.push(...i.overview);
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(
     "",

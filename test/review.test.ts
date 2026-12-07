@@ -4,7 +4,7 @@ import { defaultConfig } from "../src/config.ts";
 import { parseDiff } from "../src/diff.ts";
 import { Repo } from "../src/git.ts";
 import { Router } from "../src/llm.ts";
-import { dedupe, parseVerdict, review, validateCandidate } from "../src/review.ts";
+import { dedupe, parseLookups, parseVerdict, review, validateCandidate } from "../src/review.ts";
 import type { Finding } from "../src/types.ts";
 import { fakeFetch, makeRepo, provider, type FakeCall } from "./helpers.ts";
 
@@ -184,4 +184,60 @@ test("dedupe keeps the most severe finding on overlapping lines; verdict parsing
   assert.equal(parseVerdict('{"verdict":"confirmed","confidence":8,"reasoning":"r","evidence":"e"}')!.confidence, 0.8);
   assert.equal(parseVerdict('{"verdict":"approve","confidence":1}'), undefined);
   assert.equal(parseVerdict('{"verdict":"confirmed"}'), undefined);
+});
+
+test("the verifier can look code up across files before it decides, within its round limit", async () => {
+  const { repo, files, headRef } = await setup();
+  let verifyCalls = 0;
+  const f = fakeFetch((c) => {
+    if (!isVerify(c)) return { content: JSON.stringify({ findings: [candidate()] }) };
+    verifyCalls++;
+    // Keeps asking; the pipeline must stop offering lookups and demand a verdict.
+    if (verifyCalls <= 2) return { content: JSON.stringify({ need: [{ tool: "search", query: "requireRole" }, { tool: "read", path: "../../etc/passwd", line: 1 }, { tool: "exec", cmd: "rm -rf /" }] }) };
+    return { content: verdict("confirmed", 0.9) };
+  });
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: router(f.fetch) });
+  assert.equal(res.findings.length, 1);
+  assert.equal(verifyCalls, 3);
+  assert.equal(res.stats.lookups, 4);
+  const second = f.calls.filter(isVerify)[1]!.body.messages;
+  const results = second.at(-1)!.content;
+  // The search returned the real definition from another file; the path escape found nothing.
+  assert.match(results, /src\/auth\.ts:1-\d+ \(definition of requireRole\)/);
+  assert.match(results, /if \(!user\.roles\.includes\(role\)\) throw new Error/);
+  assert.match(results, /read "\.\.\/\.\.\/etc\/passwd": no such file/);
+  assert.ok(!results.includes("root:"));
+  // On the last allowed round the prompt says no more lookups are available.
+  assert.match(f.calls.filter(isVerify)[2]!.body.messages.at(-1)!.content, /No more lookups are available/);
+
+  assert.deepEqual(parseLookups('{"verdict":"confirmed","need":[{"tool":"search","query":"x"}]}'), []);
+  assert.deepEqual(parseLookups('{"need":"all of it"}'), []);
+  assert.equal(parseLookups('{"need":[{"tool":"search","query":"a"},{"tool":"search","query":"b"},{"tool":"search","query":"c"},{"tool":"search","query":"d"}]}').length, 3);
+});
+
+test("with lookups disabled the verifier gets no tool instructions", async () => {
+  const { repo, files, headRef } = await setup();
+  const f = fakeFetch((c) => ({ content: isVerify(c) ? JSON.stringify({ need: [{ tool: "search", query: "requireRole" }] }) : JSON.stringify({ findings: [candidate()] }) }));
+  const cfg = { ...defaultConfig(), maxLookupRounds: 0 };
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: router(f.fetch) });
+  assert.equal(res.findings.length, 0);
+  assert.equal(f.calls.filter(isVerify).length, 1);
+  assert.ok(!f.calls.find(isVerify)!.body.messages[0]!.content.includes('"need"'));
+});
+
+test("the decision-model gate drops a candidate before the generative verifier is called", async () => {
+  const { repo, files, headRef } = await setup();
+  const decision = { url: "https://d.example/decisions", model: "dec-1", apiKeyEnv: "P1_KEY", rpm: 100, tpm: 1_000_000, maxInputTokens: 50_000 };
+  for (const [p, gate, expectFindings, expectVerifyCalls] of [[0.03, 0.1, 0, 0], [0.6, 0.1, 1, 1], [0.03, 0, 1, 1]] as const) {
+    const chat = fakeFetch((c) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : JSON.stringify({ findings: [candidate()] }) }));
+    const f = (async (url: string | URL | Request, init?: RequestInit) =>
+      String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
+    const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
+    const cfg = { ...defaultConfig(), decision: { enabled: true, gate } };
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
+    assert.equal(res.findings.length, expectFindings, `p=${p} gate=${gate}`);
+    assert.equal(chat.calls.filter(isVerify).length, expectVerifyCalls);
+    if (expectFindings) assert.equal(res.findings[0]!.screen, p);
+    else assert.deepEqual([res.rejected[0]!.verdict, res.stats.screened], ["screened", 1]);
+  }
 });

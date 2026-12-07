@@ -108,7 +108,12 @@ const V2 = { "src/orders.js": `${BASE["src/orders.js"]}\nexport function deleteO
 
 const CANDIDATE = JSON.stringify({ findings: [{ file: "src/orders.js", start_line: 7, end_line: 7, severity: "high", category: "authorization", title: "deleteOrder has no role check", explanation: "deleteOrder never calls requireRole, unlike listOrders above.", failure_scenario: "Any caller deletes any order.", quote: "return db.orders.delete(id);", suggestion: null }] });
 const confirm = JSON.stringify({ reasoning: "r", verdict: "confirmed", confidence: 0.9, evidence: "return db.orders.delete(id);" });
+const OVERVIEW = JSON.stringify({
+  files: [{ path: "src/orders.js", summary: "Adds deleteOrder." }],
+  diagram: { participants: [{ id: "c", label: "Client" }, { id: "api", label: "Orders API" }, { id: "db", label: "Database" }], steps: [{ from: "c", to: "api", text: "DELETE order" }, { from: "api", to: "db", text: "delete row" }, { from: "db", to: "api", text: "ok", reply: true }] },
+});
 const llm = (fixed: boolean) => (system: string): string => {
+  if (system.includes("overview section")) return OVERVIEW;
   if (system.includes("earlier review")) return JSON.stringify({ reasoning: "r", verdict: fixed ? "rejected" : "confirmed", confidence: 0.9, evidence: "" });
   if (system.includes("verifying one claim")) return confirm;
   return fixed ? '{"findings":[]}' : CANDIDATE;
@@ -123,7 +128,11 @@ test("first run posts one review; a re-run on the same commit does nothing", asy
   assert.deepEqual([w.state.threads[0]!.path, w.state.threads[0]!.line], ["src/orders.js", 7]);
   const s = readState(w.state.issueComments[0]!.body)!;
   assert.equal(s.sha, shas[1]);
-  assert.equal(s.tokens, 1100);
+  // Detection, verification and the overview: three calls.
+  assert.equal(s.tokens, 1650);
+  const body = w.state.issueComments[0]!.body;
+  assert.match(body, /\| `src\/orders\.js` \| Adds deleteOrder\. \|/);
+  assert.match(body, /```mermaid\nsequenceDiagram\n  participant P1 as Client[\s\S]*P3-->>P2: ok\n```/);
 
   const calls = w.state.llmCalls;
   const again = await w.run();

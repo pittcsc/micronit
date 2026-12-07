@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { makeIgnore, resolveProviders } from "./config.ts";
+import { makeIgnore, resolveDecision, resolveProviders } from "./config.ts";
 import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { Router } from "./llm.ts";
@@ -61,7 +61,7 @@ async function main(): Promise<number> {
     providers,
     { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: cfg.limits.maxWaitSeconds },
     process.env,
-    { log },
+    { log, decision: resolveDecision(cfg, process.env) },
   );
   const subject = (await repo.run(["log", "-1", "--format=%s%n%n%b", head])).stdout;
   const [title = "", ...rest] = subject.split("\n");

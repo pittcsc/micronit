@@ -3,7 +3,7 @@ import { ContextRetriever, renderSnippets } from "./context.ts";
 import { addedLines, commentableLines, estimateTokens, renderFileDiff } from "./diff.ts";
 import type { Repo } from "./git.ts";
 import { BudgetExceeded, NoProviderAvailable, extractJson, type Router } from "./llm.ts";
-import { DETECT_SCHEMA, Fence, VERIFY_SCHEMA, detectMessages, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
+import { DETECT_SCHEMA, Fence, VERIFY_SCHEMA, detectMessages, lookupResultMessage, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
 import { runStaticAnalysis } from "./static.ts";
 import { CATEGORIES, SEVERITIES, type Category, type DiffFile, type Finding, type Severity } from "./types.ts";
 
@@ -31,6 +31,10 @@ export interface ReviewStats {
   chunks: number;
   candidates: number;
   ungrounded: number;
+  /** Candidates dropped by the decision-model pre-screen. */
+  screened: number;
+  /** Extra lookups the verifier asked for. */
+  lookups: number;
   verified: number;
   rejected: number;
   staticDirect: number;
@@ -42,7 +46,7 @@ export interface ReviewStats {
 export interface ReviewResult {
   findings: Finding[];
   /** Candidates the verifier turned down, for debugging and the benchmark. */
-  rejected: { finding: Finding; verdict: string; confidence: number; reasoning: string }[];
+  rejected: { finding: Finding; verdict: string; confidence: number; reasoning: string; /** Decision-model probability that the claim is real, when one was asked. */ screen?: number }[];
   stats: ReviewStats;
 }
 
@@ -187,6 +191,21 @@ interface Verdict {
   evidence: string;
 }
 
+type Lookup = { tool: "search"; query: string } | { tool: "read"; path: string; line: number };
+
+/** Lookup requests in a verifier reply; anything malformed is dropped. */
+export function parseLookups(text: string): Lookup[] {
+  const j = extractJson(text) as { need?: unknown; verdict?: unknown } | undefined;
+  if (!j || typeof j !== "object" || j.verdict !== undefined || !Array.isArray(j.need)) return [];
+  const out: Lookup[] = [];
+  for (const raw of j.need.slice(0, 3) as { tool?: unknown; query?: unknown; path?: unknown; line?: unknown }[]) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.tool === "search" && typeof raw.query === "string" && raw.query.trim()) out.push({ tool: "search", query: raw.query.slice(0, 120) });
+    else if (raw.tool === "read" && typeof raw.path === "string" && raw.path.trim()) out.push({ tool: "read", path: raw.path.slice(0, 300), line: Number(raw.line) || 1 });
+  }
+  return out;
+}
+
 export function parseVerdict(text: string): Verdict | undefined {
   const j = extractJson(text) as Partial<Verdict> | undefined;
   if (!j || typeof j !== "object") return undefined;
@@ -233,7 +252,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
 
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus!.has(f.path));
@@ -364,15 +383,38 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       context = redactSecrets(renderSnippets(snips.filter((s) => !(s.path === f.file && s.startLine >= win.start && s.endLine <= win.end))));
     }
     try {
-      const res = await router.chat({
-        messages: verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context }),
-        schema: VERIFY_SCHEMA,
-        stage: "verify",
-        maxOutputTokens: 2_500,
-      });
-      const v = parseVerdict(res.text);
+      // Cheap pre-screen. The decision model reads the same evidence and returns a
+      // probability; candidates it is nearly sure are wrong skip the generative check.
+      const screen = await router.decide(
+        `Claim by a code reviewer about a pull request:\nFile: ${safePath(f.file)} lines ${f.startLine}-${f.line}\n${f.title}\n${f.body}\n\nDiff of the file:\n${clip(fileDiff, 6_000).text}\n\nCurrent code around the claim:\n${clip(code, 6_000).text}${context ? `\n\nRelated definitions:\n${clip(context, 3_000).text}` : ""}`,
+        "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.",
+      );
+      if (screen !== undefined && screen < cfg.decision.gate) {
+        rejected.push({ finding: f, verdict: "screened", confidence: screen, reasoning: "decision model pre-screen", screen });
+        stats.rejected++;
+        stats.screened++;
+        return;
+      }
+      // The verifier may follow the code across files before it decides: each round
+      // it can ask for definitions, uses or file regions, which are read from the
+      // commit and returned as data. The rounds are bounded, and the last one must answer.
+      const messages = verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context, lookups: cfg.maxLookupRounds });
+      let v: Verdict | undefined;
+      for (let round = 0; ; round++) {
+        const res = await router.chat({ messages, schema: VERIFY_SCHEMA, stage: "verify", maxOutputTokens: 2_500 });
+        const need = round < cfg.maxLookupRounds ? parseLookups(res.text) : [];
+        if (need.length === 0) {
+          v = parseVerdict(res.text);
+          break;
+        }
+        const share = Math.floor((budget * 0.25) / need.length);
+        const results: string[] = [];
+        for (const n of need) results.push(n.tool === "search" ? await retriever.search(n.query, input.files, share) : await retriever.read(n.path, n.line, share));
+        stats.lookups += need.length;
+        messages.push({ role: "assistant", content: res.text.slice(0, 2_000) }, lookupResultMessage(fence, redactSecrets(results.join("\n\n")), cfg.maxLookupRounds - round - 1));
+      }
       if (!v) {
-        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "" });
+        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
         stats.rejected++;
         return;
       }
@@ -387,10 +429,10 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         }
       }
       if (verdict === "confirmed" && confidence >= cfg.minConfidence) {
-        confirmed.push({ ...f, confidence });
+        confirmed.push({ ...f, confidence, screen });
         stats.verified++;
       } else {
-        rejected.push({ finding: f, verdict, confidence, reasoning: v.reasoning });
+        rejected.push({ finding: f, verdict, confidence, reasoning: v.reasoning, screen });
         stats.rejected++;
       }
     } catch (e) {
@@ -418,12 +460,18 @@ export async function isFixed(
   const win = await retriever.window(path, line ?? 1, line ? 50 : 0, line ? 50 : 200);
   // The file is gone, so the code the comment was about is gone.
   if (!win) return true;
+  // A yes/no question: ask the decision model first. It costs no output tokens.
+  const p = await router.decide(
+    `Finding reported by an earlier review:\n${redactSecrets(claim).slice(0, 2000)}\n\nCurrent code of ${safePath(path)}:\n${clip(redactSecrets(win.text), 8_000).text}`,
+    "Is the defect that the finding describes still present in the current code shown? Answer no if the code was corrected or removed.",
+  );
+  if (p !== undefined) return p <= 0.2;
   const fence = new Fence();
   const budget = Math.max(1_000, router.maxInputTokens - 1_200);
   const res = await router.chat({
     messages: recheckMessages({ fence, claim: redactSecrets(claim), path, window: clip(redactSecrets(win.text), Math.floor(budget * 0.7)).text }),
     schema: VERIFY_SCHEMA,
-    stage: "verify",
+    stage: "decide",
     maxOutputTokens: 1_500,
   });
   const v = parseVerdict(res.text);

@@ -5,7 +5,7 @@
  *   node --experimental-strip-types bench/run.ts --suite martian --limit 10
  *
  * Options: --label <name>  --no-context  --no-verify  --only <substring>
- *          --min-confidence <0..1>  --concurrency <n>
+ *          --min-confidence <0..1>  --prefetch (martian: download the commits only)
  *
  * Uses whichever provider keys are in the environment, exactly as the Action does.
  */
@@ -14,7 +14,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, promisify } from "node:util";
-import { defaultConfig, makeIgnore, resolveProviders, type Config } from "../src/config.ts";
+import { defaultConfig, makeIgnore, resolveDecision, resolveProviders, type Config } from "../src/config.ts";
 import { parseDiff } from "../src/diff.ts";
 import { Repo } from "../src/git.ts";
 import { Router, extractJson } from "../src/llm.ts";
@@ -36,14 +36,17 @@ const { values: args } = parseArgs({
     "no-context": { type: "boolean", default: false },
     "no-verify": { type: "boolean", default: false },
     "min-confidence": { type: "string" },
-    concurrency: { type: "string", default: "1" },
+    gate: { type: "string" },
+    "no-decision": { type: "boolean", default: false },
+    "lookup-rounds": { type: "string" },
+    prefetch: { type: "boolean", default: false },
   },
 });
 
 interface CaseResult {
   name: string;
   golden: number;
-  findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; source: string; matched: boolean }[];
+  findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; screen?: number; source: string; matched: boolean }[];
   /** Golden issues that some finding matched. */
   caught: number;
   seconds: number;
@@ -53,6 +56,9 @@ interface CaseResult {
   candidates: number;
   rejected: number;
   ungrounded: number;
+  lookups: number;
+  /** Candidates the pipeline dropped, with whether each was in fact a known bug. */
+  dropped: { file: string; line: number; title: string; verdict: string; confidence: number; screen?: number; wasReal?: boolean }[];
   incomplete?: string;
   providers: string[];
 }
@@ -62,6 +68,9 @@ function config(): Config {
   cfg.maxComments = 50;
   if (args["no-context"]) cfg.context.enabled = false;
   if (args["min-confidence"]) cfg.minConfidence = Number(args["min-confidence"]);
+  if (args.gate) cfg.decision.gate = Number(args.gate);
+  if (args["no-decision"]) cfg.decision.enabled = false;
+  if (args["lookup-rounds"]) cfg.maxLookupRounds = Number(args["lookup-rounds"]);
   return cfg;
 }
 
@@ -70,6 +79,7 @@ function newRouter(cfg: Config): Router {
   if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or MICRONIT_OLLAMA=1)");
   return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
     log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`),
+    decision: resolveDecision(cfg, process.env),
   });
 }
 
@@ -102,9 +112,10 @@ async function runLocal(): Promise<CaseResult[]> {
     const findings = result.findings.map((f) => {
       const i = bugLines.findIndex((b) => b.file === f.file && f.startLine - 4 <= b.line && b.line <= f.line + 4);
       if (i >= 0) hit.add(i);
-      return { file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, source: f.source, matched: i >= 0 };
+      return { file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, screen: f.screen, source: f.source, matched: i >= 0 };
     });
-    out.push(record(c.name, c.bugs.length, findings, hit.size, seconds, router, result.stats));
+    const dropped = result.rejected.map((r) => ({ file: r.finding.file, line: r.finding.line, title: r.finding.title, verdict: r.verdict, confidence: r.confidence, screen: r.screen, wasReal: bugLines.some((b) => b.file === r.finding.file && r.finding.startLine - 4 <= b.line && b.line <= r.finding.line + 4) }));
+    out.push(record(c.name, c.bugs.length, findings, hit.size, seconds, router, result.stats, dropped));
     progress(out.at(-1)!);
   }
   return out;
@@ -185,6 +196,18 @@ async function runMartian(): Promise<CaseResult[]> {
   const selected = ordered.slice(0, args.limit ? Number(args.limit) : undefined);
 
   const out: CaseResult[] = [];
+  if (args.prefetch) {
+    for (const g of selected) {
+      try {
+        const pr = await preparePr(g.url);
+        const files = parseDiff(await pr.repo.diff(pr.base, pr.head));
+        console.error(`  ${g.url.replace("https://github.com/", "").padEnd(60)} ${files.length} files, +${files.reduce((n, f) => n + f.additions, 0)}`);
+      } catch (e) {
+        console.error(`  ${g.url}: failed: ${(e as Error).message.slice(0, 160)}`);
+      }
+    }
+    return out;
+  }
   const judgeRouter = newRouter(config());
   for (const g of selected) {
     const name = g.url.replace("https://github.com/", "");
@@ -192,9 +215,12 @@ async function runMartian(): Promise<CaseResult[]> {
       const pr = await preparePr(g.url);
       const { result, router, seconds } = await reviewOne(pr.repo, pr.base, pr.head, pr.title, pr.body);
       const matches = await judge(judgeRouter, g, result.findings);
-      const findings = result.findings.map((f, i) => ({ file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, source: f.source, matched: matches[i] !== null && matches[i] !== undefined }));
+      const findings = result.findings.map((f, i) => ({ file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, screen: f.screen, source: f.source, matched: matches[i] !== null && matches[i] !== undefined }));
       const caught = new Set(matches.filter((x): x is number => x !== null)).size;
-      out.push(record(name, g.comments.length, findings, caught, seconds, router, result.stats));
+      // Were any dropped candidates real? Ask the same judge, so the verifier's misses are visible.
+      const droppedMatches = await judge(judgeRouter, g, result.rejected.map((r) => r.finding)).catch(() => []);
+      const dropped = result.rejected.map((r, i) => ({ file: r.finding.file, line: r.finding.line, title: r.finding.title, verdict: r.verdict, confidence: r.confidence, screen: r.screen, wasReal: droppedMatches[i] !== null && droppedMatches[i] !== undefined }));
+      out.push(record(name, g.comments.length, findings, caught, seconds, router, result.stats, dropped));
       progress(out.at(-1)!);
     } catch (e) {
       console.error(`  ${name}: failed: ${(e as Error).message.slice(0, 200)}`);
@@ -205,8 +231,8 @@ async function runMartian(): Promise<CaseResult[]> {
 
 // -------------------------------------------------------------------- report
 
-function record(name: string, golden: number, findings: CaseResult["findings"], caught: number, seconds: number, router: Router, stats: { candidates: number; rejected: number; ungrounded: number; incomplete?: string }): CaseResult {
-  return { name, golden, findings, caught, seconds, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()] };
+function record(name: string, golden: number, findings: CaseResult["findings"], caught: number, seconds: number, router: Router, stats: { candidates: number; rejected: number; ungrounded: number; lookups: number; incomplete?: string }, dropped: CaseResult["dropped"]): CaseResult {
+  return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()] };
 }
 
 function progress(r: CaseResult): void {
@@ -244,6 +270,9 @@ function summarize(results: CaseResult[]) {
     candidates: results.reduce((n, r) => n + r.candidates, 0),
     rejectedByVerifier: results.reduce((n, r) => n + r.rejected, 0),
     ungrounded: results.reduce((n, r) => n + r.ungrounded, 0),
+    lookups: results.reduce((n, r) => n + r.lookups, 0),
+    /** Real bugs that detection found and a later stage threw away. */
+    realDropped: results.reduce((n, r) => n + r.dropped.filter((d) => d.wasReal).length, 0),
     partialRuns: results.filter((r) => r.incomplete).length,
     costUsdPerPr: 0,
   };

@@ -7,6 +7,8 @@ export interface ProviderConfig {
   model: string;
   /** Model for the verification stage; defaults to `model`. */
   verifyModel?: string;
+  /** Cheaper model for simple steps (is an earlier finding fixed, the overview); defaults to `model`. */
+  decisionModel?: string;
   /** Name of the environment variable holding the key. Empty for keyless local servers. */
   apiKeyEnv: string;
   /** Requests per minute the client allows itself. */
@@ -31,6 +33,7 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     name: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-4-hydrogen",
+    decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
     tpm: 200_000,
@@ -90,8 +93,14 @@ export interface Config {
   minSeverity: Severity;
   minConfidence: number;
   maxComments: number;
+  /** Rounds of extra code lookups the verifier may make per candidate. */
+  maxLookupRounds: number;
   categories: Category[];
   suggestions: boolean;
+  /** Per-file change table in the summary comment. */
+  summary: boolean;
+  /** Sequence diagram in the summary comment. */
+  diagram: boolean;
   resolveOutdated: boolean;
   skipDrafts: boolean;
   skipAuthors: string[];
@@ -108,6 +117,12 @@ export interface Config {
     /** Longest the run will wait on rate limits in total, in seconds. */
     maxWaitSeconds: number;
   };
+  /**
+   * Decision model: a classifier that answers yes/no with a probability and no
+   * generated text. `gate` drops a candidate before the (much more expensive)
+   * generative verification when the probability that it is real is below it.
+   */
+  decision: { enabled: boolean; gate: number };
   static: { enabled: boolean; disableRules: string[] };
   context: { enabled: boolean; maxTokens: number };
 }
@@ -138,8 +153,11 @@ export function defaultConfig(): Config {
     minSeverity: "medium",
     minConfidence: 0.7,
     maxComments: 8,
+    maxLookupRounds: 2,
     categories: [...CATEGORIES],
     suggestions: true,
+    summary: true,
+    diagram: true,
     resolveOutdated: true,
     skipDrafts: true,
     skipAuthors: ["dependabot[bot]", "renovate[bot]"],
@@ -153,6 +171,7 @@ export function defaultConfig(): Config {
       maxCandidates: 15,
       maxWaitSeconds: 240,
     },
+    decision: { enabled: true, gate: 0 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12_000 },
   };
@@ -213,7 +232,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     return { ...preset };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key: string, fallback: string | undefined): string | undefined => {
@@ -239,6 +258,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     model,
     verifyModel: str("verify_model", preset?.verifyModel),
+    decisionModel: str("decision_model", preset?.decisionModel),
     apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
     rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 100_000),
     tpm: num(o, "tpm", where, preset?.tpm ?? 30_000, 1_000, 1e9),
@@ -259,7 +279,7 @@ export function parseConfig(text: string | undefined): Config {
     throw new ConfigError(`invalid YAML: ${(e as Error).message.split("\n")[0]}`);
   }
   const root = obj(doc, ".micronit.yml");
-  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "static", "context"], "");
 
   if (root.instructions !== undefined) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
@@ -272,14 +292,17 @@ export function parseConfig(text: string | undefined): Config {
   cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
 
   const review = obj(root.review, "review");
-  unknownKeys(review, ["min_severity", "min_confidence", "max_comments", "categories", "suggestions", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  unknownKeys(review, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
   cfg.minSeverity = oneOf(review, "min_severity", "review", cfg.minSeverity, SEVERITIES);
   cfg.minConfidence = num(review, "min_confidence", "review", cfg.minConfidence, 0, 1);
   cfg.maxComments = num(review, "max_comments", "review", cfg.maxComments, 0, 50);
+  cfg.maxLookupRounds = num(review, "max_lookup_rounds", "review", cfg.maxLookupRounds, 0, 5);
   const cats = strList(review, "categories", "review", cfg.categories);
   for (const c of cats) if (!(CATEGORIES as readonly string[]).includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
   cfg.categories = cats as Category[];
   cfg.suggestions = bool(review, "suggestions", "review", cfg.suggestions);
+  cfg.summary = bool(review, "summary", "review", cfg.summary);
+  cfg.diagram = bool(review, "diagram", "review", cfg.diagram);
   cfg.resolveOutdated = bool(review, "resolve_outdated", "review", cfg.resolveOutdated);
   cfg.skipDrafts = bool(review, "skip_drafts", "review", cfg.skipDrafts);
   cfg.skipAuthors = strList(review, "skip_authors", "review", cfg.skipAuthors);
@@ -299,6 +322,11 @@ export function parseConfig(text: string | undefined): Config {
   L.maxFiles = num(limits, "max_files", "limits", L.maxFiles, 1, 1000);
   L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
+
+  const dec = obj(root.decision, "decision");
+  unknownKeys(dec, ["enabled", "gate"], "decision");
+  cfg.decision.enabled = bool(dec, "enabled", "decision", true);
+  cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
 
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
@@ -331,6 +359,21 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
     }
   }
   return out;
+}
+
+/** Gemini's Decisions API. Free tier at the time of writing: 200 requests and 50,000 tokens per minute. */
+export const DECISION_PRESET = {
+  url: "https://generativelanguage.googleapis.com/v1beta/decisions",
+  model: "gemini-decision-1",
+  apiKeyEnv: "GEMINI_API_KEY",
+  rpm: 150,
+  tpm: 45_000,
+  maxInputTokens: 40_000,
+};
+
+/** The decision model to use, if it is enabled and its key is present. */
+export function resolveDecision(cfg: Config, env: NodeJS.ProcessEnv): typeof DECISION_PRESET | undefined {
+  return cfg.decision.enabled && env[DECISION_PRESET.apiKeyEnv] ? DECISION_PRESET : undefined;
 }
 
 /** Glob match supporting `**`, `*` and `?`. */

@@ -18,7 +18,10 @@ review:
   min_severity: medium     # critical | high | medium | low
   min_confidence: 0.7      # verifier confidence needed to post
   max_comments: 8          # inline comments per run; the rest go in the summary
+  max_lookup_rounds: 2     # rounds of extra code lookups the verifier may make per finding
   suggestions: true        # allow one-click suggested changes
+  summary: true            # per-file change table in the summary comment
+  diagram: true            # sequence diagram in the summary comment
   resolve_outdated: true   # resolve earlier threads once the code is fixed
   skip_drafts: true
   skip_authors: ["dependabot[bot]", "renovate[bot]"]
@@ -32,6 +35,7 @@ review:
 #   - name: my-server          # any OpenAI-compatible endpoint
 #     base_url: https://llm.example.com/v1
 #     model: qwen3-coder
+#     decision_model: qwen3-coder-small   # optional cheaper model for simple steps
 #     api_key_env: MICRONIT_LLM_API_KEY
 #     max_input_tokens: 32000
 #     rpm: 30

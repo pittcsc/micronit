@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, makeIgnore, parseConfig, resolveProviders, type Config } from "./config.ts";
+import { ConfigError, makeIgnore, parseConfig, resolveDecision, resolveProviders, type Config } from "./config.ts";
 import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { GitHubError, type GitHub, type ReviewComment } from "./github.ts";
@@ -11,6 +11,7 @@ import { addressedReply, formatAnnotations, formatComment, isAddressed, formatSu
 import { isFixed, review } from "./review.ts";
 import { hintsFromSarif } from "./static.ts";
 import type { Finding } from "./types.ts";
+import { formatWalkthrough, walkthrough } from "./walkthrough.ts";
 
 export const CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 
@@ -138,7 +139,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
         maxWaitSeconds: cfg.limits.maxWaitSeconds,
       },
       o.env,
-      { log },
+      { log, decision: remainingForPr > 0 && providers.length > 0 ? resolveDecision(cfg, o.env) : undefined },
     );
     log(providers.length ? `providers: ${providers.map((p) => `${p.name} (${p.model})`).join(" -> ")}` : "no LLM provider available");
 
@@ -236,6 +237,13 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       }
     }
 
+    // The overview is written last so it never takes budget from finding or checking defects.
+    let overview: string[] = [];
+    if ((cfg.summary || cfg.diagram) && !result.stats.incomplete && (!focus || focus.size > 0)) {
+      const w = await walkthrough({ files, title: pr.title, description: pr.body, config: cfg, router, log });
+      if (w) overview = formatWalkthrough({ files: cfg.summary ? w.files : [], diagram: cfg.diagram ? w.diagram : undefined });
+    }
+
     const state: RunState = { sha: pr.headSha, tokens: spent + router.usage.inputTokens + router.usage.outputTokens, runs: (prev?.runs ?? 0) + 1 };
     const body = formatSummary({
       state,
@@ -250,6 +258,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       usage: router.usage,
       providers: [...router.perProvider.keys()],
       incremental: !!prev,
+      overview,
     });
     if (!readOnly) {
       try {

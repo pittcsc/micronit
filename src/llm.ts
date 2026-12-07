@@ -9,7 +9,8 @@ export interface ChatRequest {
   messages: ChatMessage[];
   /** JSON schema for the reply; used natively where the provider supports it. */
   schema?: { name: string; schema: object };
-  stage: "detect" | "verify";
+  /** "decide" marks simple classification or summarising steps that a cheaper model can do. */
+  stage: "detect" | "verify" | "decide";
   maxOutputTokens?: number;
   /** Set by the router after it has retried a cut-off reply once. */
   retriedTruncation?: boolean;
@@ -33,7 +34,18 @@ export interface Budget {
 
 type FetchFn = typeof fetch;
 
+/** A classifier endpoint that answers closed questions with a probability and no generated text. */
+export interface DecisionConfig {
+  url: string;
+  model: string;
+  apiKeyEnv: string;
+  rpm: number;
+  tpm: number;
+  maxInputTokens: number;
+}
+
 export interface RouterDeps {
+  decision?: DecisionConfig;
   fetch?: FetchFn;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
@@ -69,6 +81,10 @@ export class Router {
   readonly perProvider = new Map<string, Usage>();
   private states: ProviderState[];
   private waitedMs = 0;
+  private decision?: DecisionConfig;
+  private decisionKey = "";
+  private decisionFailures = 0;
+  private decisionWindow: { at: number; tokens: number }[] = [];
   private fetch: FetchFn;
   private sleep: (ms: number) => Promise<void>;
   private now: () => number;
@@ -86,10 +102,61 @@ export class Router {
       dead: false,
       failures: 0,
     }));
+    if (deps.decision && env[deps.decision.apiKeyEnv]) {
+      this.decision = deps.decision;
+      this.decisionKey = env[deps.decision.apiKeyEnv] ?? "";
+    }
     this.fetch = deps.fetch ?? fetch;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? (() => {});
+  }
+
+  get hasDecisionModel(): boolean {
+    return !!this.decision && this.decisionFailures < 2;
+  }
+
+  /**
+   * Probability (0..1) that the answer to a yes/no question about `input` is
+   * yes, from a decision model. Such a model emits no text, so a call costs
+   * input tokens only and a fraction of a generative call.
+   *
+   * Returns undefined when no decision model is configured, the budget or its
+   * rate limit is used up, or the call fails: callers must have a generative
+   * path to fall back to, and a missing answer is never treated as a "no".
+   */
+  async decide(input: string, instructions: string): Promise<number | undefined> {
+    const d = this.decision;
+    if (!d || this.decisionFailures >= 2) return undefined;
+    const tokens = estimateTokens(input) + estimateTokens(instructions);
+    if (tokens > d.maxInputTokens) return undefined;
+    if (this.usage.calls >= this.budget.maxCalls || this.usage.inputTokens + tokens > this.budget.maxInputTokens) return undefined;
+    const now = this.now();
+    this.decisionWindow = this.decisionWindow.filter((w) => now - w.at < 60_000);
+    const used = this.decisionWindow.reduce((n, w) => n + w.tokens, 0);
+    if (this.decisionWindow.length >= d.rpm || (used > 0 && used + tokens > d.tpm)) return undefined;
+    this.decisionWindow.push({ at: now, tokens });
+    this.usage.calls++;
+    try {
+      const res = await this.fetch(d.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": this.decisionKey, "user-agent": "micronit-review" },
+        body: JSON.stringify({ model: d.model, input, questions: { q: { type: "noul", instructions } } }),
+        signal: AbortSignal.timeout(30_000),
+        redirect: "error",
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = (await res.json()) as { answers?: { q?: { noul?: unknown } }; usage?: { total_input_tokens?: number } };
+      const p = json.answers?.q?.noul;
+      if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+      this.decisionFailures = 0;
+      this.record(`${d.model}`, json.usage?.total_input_tokens ?? tokens, 0);
+      return p;
+    } catch (e) {
+      this.decisionFailures++;
+      this.log(`decision model failed: ${redact((e as Error).message, this.decisionKey).slice(0, 120)}`);
+      return undefined;
+    }
   }
 
   get providerNames(): string[] {
@@ -175,8 +242,9 @@ export class Router {
         }
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
-        else if (++s.failures >= 2) s.dead = true;
-        else s.blockedUntil = this.now() + 2_000;
+        else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
+        // Overload and network errors clear up on their own; back off 3s, 6s, 12s, 24s.
+        else s.blockedUntil = this.now() + (err.kind === "fatal" ? 2_000 : 1_500 * 2 ** s.failures);
       }
     }
   }
@@ -193,7 +261,7 @@ export class Router {
 
   private async send(s: ProviderState, req: ChatRequest): Promise<ChatResponse> {
     const { cfg } = s;
-    const model = req.stage === "verify" && cfg.verifyModel ? cfg.verifyModel : cfg.model;
+    const model = (req.stage === "verify" && cfg.verifyModel) || (req.stage === "decide" && cfg.decisionModel) || cfg.model;
     const body: Record<string, unknown> = {
       model,
       messages: req.messages,
