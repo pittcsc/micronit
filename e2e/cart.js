@@ -5,3 +5,5 @@ export function total(items) {
   return items.reduce((n, i) => n + i.price * i.qty, 0);
 >>>>>>> feature/qty
 }
+
+// unrelated edit
