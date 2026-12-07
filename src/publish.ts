@@ -149,3 +149,26 @@ export function formatSummary(i: SummaryInput): string {
   );
   return lines.join("\n");
 }
+
+function escapeData(s: string): string {
+  return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+function escapeProp(s: string): string {
+  return escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+
+/**
+ * Findings as workflow-command annotations, for runs whose token cannot write
+ * to the pull request (fork pull requests under the `pull_request` event).
+ * Every value is escaped: an unescaped newline would let model- or
+ * repository-controlled text start a workflow command of its own.
+ */
+export function formatAnnotations(findings: Finding[]): string[] {
+  return findings.map((f) => {
+    const level = f.severity === "critical" || f.severity === "high" ? "error" : "warning";
+    const title = sanitize(`${SEVERITY_LABEL[f.severity]} · ${f.category}: ${f.title}`, 200);
+    const props = [`file=${escapeProp(f.file)}`, `line=${f.startLine}`, `endLine=${f.line}`, `title=${escapeProp(title)}`];
+    return `::${level} ${props.join(",")}::${escapeData(sanitize(f.body, 1500))}`;
+  });
+}

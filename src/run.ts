@@ -7,7 +7,7 @@ import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { GitHubError, type GitHub, type ReviewComment } from "./github.ts";
 import { BudgetExceeded, NoProviderAvailable, Router } from "./llm.ts";
-import { formatComment, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
+import { formatAnnotations, formatComment, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
 import { isFixed, review } from "./review.ts";
 import { hintsFromSarif } from "./static.ts";
 import type { Finding } from "./types.ts";
@@ -24,6 +24,8 @@ export interface RunOptions {
   sarifPath?: string;
   /** Review even if this commit was already reviewed. */
   force?: boolean;
+  /** Receives workflow-command lines and the step summary when the token cannot write to the pull request. */
+  emit?: (annotations: string[], summary: string) => void;
   /** Replaces the network fetch in tests. */
   fetchCommits?: typeof fetchCommits;
   log: (msg: string) => void;
@@ -31,6 +33,8 @@ export interface RunOptions {
 
 export interface RunOutcome {
   status: "reviewed" | "skipped";
+  /** True when the token was read-only and findings went to annotations instead of comments. */
+  readOnly?: boolean;
   reason?: string;
   posted: number;
   resolved: number;
@@ -202,20 +206,25 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
     const comments = toPost.map((f) => formatComment(f, byPath));
     const unplaced: Finding[] = [];
     let posted = 0;
+    let readOnly = false;
+    const denied = (e: unknown): boolean => e instanceof GitHubError && (e.status === 403 || e.status === 401);
     if (comments.length > 0) {
       try {
         await gh.createReview(pr.number, pr.headSha, "", comments);
         posted = comments.length;
       } catch (e) {
-        if (!(e instanceof GitHubError) || e.status !== 422) throw e;
-        log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
-        for (const [i, c] of comments.entries()) {
-          const single: ReviewComment = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
-          try {
-            await gh.createReviewComment(pr.number, pr.headSha, single);
-            posted++;
-          } catch {
-            unplaced.push(toPost[i]!);
+        if (denied(e)) readOnly = true;
+        else if (!(e instanceof GitHubError) || e.status !== 422) throw e;
+        else {
+          log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
+          for (const [i, c] of comments.entries()) {
+            const single: ReviewComment = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
+            try {
+              await gh.createReviewComment(pr.number, pr.headSha, single);
+              posted++;
+            } catch {
+              unplaced.push(toPost[i]!);
+            }
           }
         }
       }
@@ -236,8 +245,22 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       providers: [...router.perProvider.keys()],
       incremental: !!prev,
     });
-    if (summary) await gh.updateIssueComment(summary.id, body);
-    else await gh.createIssueComment(pr.number, body);
+    if (!readOnly) {
+      try {
+        if (summary) await gh.updateIssueComment(summary.id, body);
+        else await gh.createIssueComment(pr.number, body);
+      } catch (e) {
+        if (!denied(e)) throw e;
+        readOnly = true;
+      }
+    }
+    if (readOnly) {
+      // Fork pull requests under `pull_request` get a read-only token. Findings
+      // still reach the author as annotations on the changed lines.
+      log("token cannot write to the pull request; reporting findings as annotations");
+      o.emit?.(formatAnnotations(fresh), body.replace(/<!--[\s\S]*?-->/g, "").trim());
+      return { status: "reviewed", readOnly: true, posted: 0, resolved, findings: fresh };
+    }
 
     log(`done: ${posted} posted, ${resolved} resolved, ${result.stats.rejected} rejected by verification, ${result.stats.ungrounded} ungrounded`);
     return { status: "reviewed", posted, resolved, findings: fresh };

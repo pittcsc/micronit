@@ -2,11 +2,7 @@
 name: Vigil review
 
 on:
-  # pull_request_target runs this file from the base branch with access to
-  # secrets, including for pull requests from forks. That is safe here because
-  # the job never checks out or runs pull request code: Vigil fetches the
-  # commits into a bare repository and only reads them.
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
@@ -22,13 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # The action code comes from the base branch (pull_request_target checks out
-      # the base by default); the pull request's own code is never checked out.
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      # Pin to a commit SHA: this job holds a write token and your model key.
-      - uses: ./
+      # No checkout: Vigil fetches the commits itself into a bare repository and
+      # only reads them. Pin to a commit SHA; this job holds your model key.
+      - uses: pittcsc/vigil@main
         with:
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           # Optional extra providers, tried in order when one is rate limited:

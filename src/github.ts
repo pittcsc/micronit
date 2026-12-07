@@ -119,6 +119,24 @@ export class GitHub {
     return { number: p.number, title: p.title, body: p.body ?? "", draft: p.draft, state: p.state, author: p.user?.login ?? "", baseSha: p.base.sha, headSha: p.head.sha };
   }
 
+  /**
+   * Open pull request whose head is `sha`. Used for workflow_run events, whose
+   * payload omits the pull request for forks. `headRepo` (owner/name) must match
+   * too, so a commit pushed elsewhere cannot point the review at another PR.
+   */
+  async findPullByHead(sha: string, headRepo?: string): Promise<number | undefined> {
+    for (let page = 1; page <= 5; page++) {
+      const rows = await this.request<{ number: number; head: { sha: string; repo: { full_name: string } | null } }[]>(
+        "GET",
+        `${this.base}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
+      );
+      const hit = rows.find((p) => p.head.sha === sha && (!headRepo || p.head.repo?.full_name === headRepo));
+      if (hit) return hit.number;
+      if (rows.length < 100) break;
+    }
+    return undefined;
+  }
+
   /** The commit the PR diff is taken against. */
   async mergeBase(base: string, head: string): Promise<string> {
     const r = await this.request<{ merge_base_commit: { sha: string } }>("GET", `${this.base}/compare/${base}...${head}?per_page=1`);

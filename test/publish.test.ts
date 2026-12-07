@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseDiff } from "../src/diff.ts";
 import type { ReviewThread } from "../src/github.ts";
-import { findingMark, fingerprint, formatComment, formatSummary, ownThreads, readState, sanitize, withoutDuplicates } from "../src/publish.ts";
+import { findingMark, fingerprint, formatAnnotations, formatComment, formatSummary, ownThreads, readState, sanitize, withoutDuplicates } from "../src/publish.ts";
 import type { Finding } from "../src/types.ts";
 
 const files = new Map(
@@ -63,4 +63,14 @@ test("summary state round-trips and rejects malformed markers", () => {
   assert.equal(readState("<!-- vigil:summary v1 bm90IGpzb24= -->"), undefined);
   assert.equal(readState(`<!-- vigil:summary v1 ${Buffer.from('{"sha":"x; rm -rf"}').toString("base64")} -->`), undefined);
   assert.equal(readState("nothing"), undefined);
+});
+
+test("annotations cannot smuggle a second workflow command", () => {
+  const [line, ...rest] = formatAnnotations([finding({ file: "a,b:c.ts", startLine: 2, line: 3, title: "bad\n::set-env name=X::1", body: "first line\n::add-mask::oops\r\n100% sure" })]);
+  assert.equal(rest.length, 0);
+  assert.ok(!line!.includes("\n") && !line!.includes("\r"));
+  assert.match(line!, /^::error file=a%2Cb%3Ac\.ts,line=2,endLine=3,title=/);
+  assert.match(line!, /100%25 sure$/);
+  // "::" inside the message is inert: a command is only recognised at the start of a line.
+  assert.match(line!, /%0A::add-mask::oops%0D%0A/);
 });

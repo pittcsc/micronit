@@ -12,7 +12,7 @@ import { git, makeRepo } from "./helpers.ts";
 const BOT = "github-actions[bot]";
 
 /** In-memory GitHub plus a chat endpoint, behind one fetch. */
-function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; llm: (system: string, user: string) => string }) {
+function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; llm: (system: string, user: string) => string }) {
   const state = {
     head: opts.head,
     issueComments: [] as { id: number; body: string; user: { login: string } }[],
@@ -55,6 +55,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       state.issueComments.find((c) => c.id === Number(path.split("/").pop()))!.body = body.body;
       return json({});
     }
+    if (opts.readOnly && method !== "GET") return json({ message: "Resource not accessible by integration" }, 403);
     if (path === "/pulls/7/reviews" && method === "POST") {
       if (opts.rejectBatch) return json({ message: "Unprocessable" }, 422);
       state.reviews++;
@@ -72,6 +73,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
     return json({ message: `unexpected ${method} ${path}` }, 404);
   };
 
+  const emitted = { annotations: [] as string[], summary: "" };
   const run = (env: NodeJS.ProcessEnv = { GROQ_API_KEY: "k" }) => {
     const realFetch = globalThis.fetch;
     globalThis.fetch = f as typeof fetch;
@@ -82,6 +84,10 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       serverUrl: "https://github.com",
       token: "t",
       log: () => {},
+      emit: (a, sum) => {
+        emitted.annotations = a;
+        emitted.summary = sum;
+      },
       // The real implementation fetches into a throwaway bare repo; hand over a throwaway copy.
       fetchCommits: async () => {
         const copy = mkdtempSync(join(tmpdir(), "vigil-run-"));
@@ -90,7 +96,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       },
     }).finally(() => (globalThis.fetch = realFetch));
   };
-  return { state, run };
+  return { state, run, emitted };
 }
 
 const BASE = { "src/orders.js": `export function listOrders(req) {\n  requireRole(req.user, "staff");\n  return db.orders.all();\n}\n` };
@@ -198,4 +204,19 @@ test("the per-PR token cap stops model use on later runs", async () => {
   // 1,100 of 1,200 tokens are spent; what is left cannot cover another prompt.
   assert.equal(w.state.llmCalls, calls);
   assert.match(w.state.issueComments[0]!.body, /token cap/);
+});
+
+test("with a read-only token (fork PR), findings become annotations and nothing is posted", async () => {
+  const head = { ...V1, "src/a.test.js": `it.only("x", () => {});\n` };
+  const { dir, shas } = makeRepo([BASE, head]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, readOnly: true, llm: llm(false) });
+  // Fork pull requests get no secrets, so no provider key either.
+  const out = await w.run({});
+  assert.equal(out.readOnly, true);
+  assert.equal(out.posted, 0);
+  assert.equal(w.state.threads.length + w.state.issueComments.length, 0);
+  assert.equal(w.emitted.annotations.length, 1);
+  assert.match(w.emitted.annotations[0]!, /^::warning file=src\/a\.test\.js,line=1,/);
+  assert.match(w.emitted.summary, /Vigil review/);
+  assert.ok(!w.emitted.summary.includes("<!--"));
 });

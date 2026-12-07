@@ -1,0 +1,46 @@
+# Full reviews for pull requests from forks, in two files.
+#
+# GitHub gives fork pull requests no secrets and a read-only token under the
+# `pull_request` event, and blocks `pull_request_target` on public repositories
+# by default. `workflow_run` runs from the default branch with secrets after an
+# unprivileged workflow finishes. That is safe here because Vigil never checks
+# out or runs pull request code; it takes only the head commit SHA from the
+# event and reads the commits through git.
+#
+# ---- File 1: .github/workflows/vigil-trigger.yml ----------------------------
+#
+# name: Vigil trigger
+# on:
+#   pull_request:
+#     types: [opened, synchronize, reopened, ready_for_review]
+# permissions: {}
+# jobs:
+#   noop:
+#     runs-on: ubuntu-latest
+#     steps:
+#       - run: "true"
+#
+# ---- File 2: .github/workflows/vigil.yml (this file) ------------------------
+name: Vigil review
+
+on:
+  workflow_run:
+    workflows: ["Vigil trigger"]
+    types: [completed]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: vigil-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: pittcsc/vigil@main
+        with:
+          gemini-api-key: ${{ secrets.GEMINI_API_KEY }}

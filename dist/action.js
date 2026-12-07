@@ -7366,7 +7366,7 @@ var require_dist = __commonJS({
 });
 
 // src/action.ts
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 // src/github.ts
 var GitHubError = class extends Error {
@@ -7429,6 +7429,23 @@ var GitHub = class {
   async getPull(number) {
     const p = await this.request("GET", `${this.base}/pulls/${number}`);
     return { number: p.number, title: p.title, body: p.body ?? "", draft: p.draft, state: p.state, author: p.user?.login ?? "", baseSha: p.base.sha, headSha: p.head.sha };
+  }
+  /**
+   * Open pull request whose head is `sha`. Used for workflow_run events, whose
+   * payload omits the pull request for forks. `headRepo` (owner/name) must match
+   * too, so a commit pushed elsewhere cannot point the review at another PR.
+   */
+  async findPullByHead(sha, headRepo) {
+    for (let page = 1; page <= 5; page++) {
+      const rows = await this.request(
+        "GET",
+        `${this.base}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`
+      );
+      const hit = rows.find((p) => p.head.sha === sha && (!headRepo || p.head.repo?.full_name === headRepo));
+      if (hit) return hit.number;
+      if (rows.length < 100) break;
+    }
+    return void 0;
   }
   /** The commit the PR diff is taken against. */
   async mergeBase(base, head) {
@@ -8294,6 +8311,20 @@ function formatSummary(i) {
     `<!-- vigil:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`
   );
   return lines.join("\n");
+}
+function escapeData(s) {
+  return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+function escapeProp(s) {
+  return escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+function formatAnnotations(findings) {
+  return findings.map((f) => {
+    const level = f.severity === "critical" || f.severity === "high" ? "error" : "warning";
+    const title = sanitize(`${SEVERITY_LABEL[f.severity]} \xB7 ${f.category}: ${f.title}`, 200);
+    const props = [`file=${escapeProp(f.file)}`, `line=${f.startLine}`, `endLine=${f.line}`, `title=${escapeProp(title)}`];
+    return `::${level} ${props.join(",")}::${escapeData(sanitize(f.body, 1500))}`;
+  });
 }
 
 // src/context.ts
@@ -9574,20 +9605,25 @@ async function runOnPullRequest(o) {
     const comments = toPost.map((f) => formatComment(f, byPath));
     const unplaced = [];
     let posted = 0;
+    let readOnly = false;
+    const denied = (e) => e instanceof GitHubError && (e.status === 403 || e.status === 401);
     if (comments.length > 0) {
       try {
         await gh.createReview(pr.number, pr.headSha, "", comments);
         posted = comments.length;
       } catch (e) {
-        if (!(e instanceof GitHubError) || e.status !== 422) throw e;
-        log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
-        for (const [i, c] of comments.entries()) {
-          const single = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
-          try {
-            await gh.createReviewComment(pr.number, pr.headSha, single);
-            posted++;
-          } catch {
-            unplaced.push(toPost[i]);
+        if (denied(e)) readOnly = true;
+        else if (!(e instanceof GitHubError) || e.status !== 422) throw e;
+        else {
+          log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
+          for (const [i, c] of comments.entries()) {
+            const single = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
+            try {
+              await gh.createReviewComment(pr.number, pr.headSha, single);
+              posted++;
+            } catch {
+              unplaced.push(toPost[i]);
+            }
           }
         }
       }
@@ -9607,8 +9643,20 @@ async function runOnPullRequest(o) {
       providers: [...router.perProvider.keys()],
       incremental: !!prev
     });
-    if (summary) await gh.updateIssueComment(summary.id, body);
-    else await gh.createIssueComment(pr.number, body);
+    if (!readOnly) {
+      try {
+        if (summary) await gh.updateIssueComment(summary.id, body);
+        else await gh.createIssueComment(pr.number, body);
+      } catch (e) {
+        if (!denied(e)) throw e;
+        readOnly = true;
+      }
+    }
+    if (readOnly) {
+      log("token cannot write to the pull request; reporting findings as annotations");
+      o.emit?.(formatAnnotations(fresh), body.replace(/<!--[\s\S]*?-->/g, "").trim());
+      return { status: "reviewed", readOnly: true, posted: 0, resolved, findings: fresh };
+    }
     log(`done: ${posted} posted, ${resolved} resolved, ${result.stats.rejected} rejected by verification, ${result.stats.ungrounded} ungrounded`);
     return { status: "reviewed", posted, resolved, findings: fresh };
   } finally {
@@ -9654,11 +9702,19 @@ async function main() {
     prNumber = event.issue.number;
     force = true;
   }
+  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
+  const wr = event.workflow_run;
+  if (!prNumber && wr?.head_sha && wr.event?.startsWith("pull_request")) {
+    prNumber = wr.pull_requests?.[0]?.number ?? await gh.findPullByHead(wr.head_sha, wr.head_repository?.full_name);
+    if (!prNumber) {
+      log(`no open pull request has head ${wr.head_sha.slice(0, 7)}; nothing to do`);
+      return 0;
+    }
+  }
   if (!prNumber) {
     log("this event has no pull request; nothing to do");
     return 0;
   }
-  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
   const outcome = await runOnPullRequest({
     gh,
     prNumber,
@@ -9667,7 +9723,12 @@ async function main() {
     token,
     sarifPath: input("sarif") || void 0,
     force,
-    log
+    log,
+    emit: (annotations, summary) => {
+      for (const line of annotations) console.log(line);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}
+`);
+    }
   });
   if (outcome.status === "skipped") log(`skipped: ${outcome.reason}`);
   const failOn = input("fail-on");
