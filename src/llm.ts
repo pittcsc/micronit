@@ -195,7 +195,7 @@ export class Router {
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
 
-    const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "vigil-review" };
+    const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "micronit-review" };
     if (s.key) headers.authorization = `Bearer ${s.key}`;
 
     let res: Response;

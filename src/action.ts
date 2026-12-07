@@ -14,7 +14,7 @@ const KEY_INPUTS: Record<string, string> = {
   "cerebras-api-key": "CEREBRAS_API_KEY",
   "groq-api-key": "GROQ_API_KEY",
   "openrouter-api-key": "OPENROUTER_API_KEY",
-  "llm-api-key": "VIGIL_LLM_API_KEY",
+  "llm-api-key": "MICRONIT_LLM_API_KEY",
 };
 
 interface EventPayload {
@@ -46,8 +46,8 @@ async function main(): Promise<number> {
   if (!prNumber && event.issue?.pull_request && event.comment) {
     // Comment trigger: only people with write access may spend the model budget on demand.
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
-    if (!allowed || !/^\s*\/vigil\s+review\s*$/m.test(event.comment.body ?? "")) {
-      log("comment is not a /vigil review command from a collaborator; nothing to do");
+    if (!allowed || !/^\s*\/micronit\s+review\s*$/m.test(event.comment.body ?? "")) {
+      log("comment is not a /micronit review command from a collaborator; nothing to do");
       return 0;
     }
     prNumber = event.issue.number;
@@ -101,7 +101,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (e: Error) => {
-    console.log(`::error::Vigil failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
+    console.log(`::error::Micronit failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
     process.exit(1);
   },
 );

@@ -87,7 +87,7 @@ export class GitHub {
           authorization: `Bearer ${this.token}`,
           accept: "application/vnd.github+json",
           "x-github-api-version": "2022-11-28",
-          "user-agent": "vigil-review",
+          "user-agent": "micronit-review",
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),

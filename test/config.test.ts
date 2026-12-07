@@ -59,8 +59,8 @@ test("providers resolve from whichever keys are present, in preference order", (
   const cfg = defaultConfig();
   assert.deepEqual(resolveProviders(cfg, {}), []);
   assert.deepEqual(resolveProviders(cfg, { GROQ_API_KEY: "g", GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini", "groq"]);
-  assert.deepEqual(resolveProviders(cfg, { VIGIL_OLLAMA: "1" }).map((p) => p.name), ["ollama"]);
-  assert.equal(resolveProviders(cfg, { GROQ_API_KEY: "g", VIGIL_GROQ_MODEL: "other" })[0]!.model, "other");
+  assert.deepEqual(resolveProviders(cfg, { MICRONIT_OLLAMA: "1" }).map((p) => p.name), ["ollama"]);
+  assert.equal(resolveProviders(cfg, { GROQ_API_KEY: "g", MICRONIT_GROQ_MODEL: "other" })[0]!.model, "other");
   // An explicit list keeps its order and drops entries whose key is missing.
   const explicit = parseConfig("providers: [groq, gemini]");
   assert.deepEqual(resolveProviders(explicit, { GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini"]);

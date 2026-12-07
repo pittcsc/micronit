@@ -12,7 +12,7 @@ import { isFixed, review } from "./review.ts";
 import { hintsFromSarif } from "./static.ts";
 import type { Finding } from "./types.ts";
 
-export const CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+export const CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 
 export interface RunOptions {
   gh: GitHub;
@@ -50,7 +50,7 @@ export interface RunOutcome {
  * and does not appear in the process arguments.
  */
 export async function fetchCommits(serverUrl: string, repository: string, token: string, shas: string[]): Promise<{ repo: Repo; dir: string; missing: string[] }> {
-  const dir = await mkdtemp(join(tmpdir(), "vigil-"));
+  const dir = await mkdtemp(join(tmpdir(), "micronit-"));
   const repo = new Repo(dir);
   await repo.run(["init", "--bare", "--quiet", "."]);
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -109,7 +109,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;
       log(`configuration error: ${e.message}`);
-      throw new Error(`.vigil.yml on the base branch is invalid: ${e.message}`);
+      throw new Error(`.micronit.yml on the base branch is invalid: ${e.message}`);
     }
 
     if (pr.draft && cfg.skipDrafts) return none("draft pull request");

@@ -7404,7 +7404,7 @@ var GitHub = class {
           authorization: `Bearer ${this.token}`,
           accept: "application/vnd.github+json",
           "x-github-api-version": "2022-11-28",
-          "user-agent": "vigil-review",
+          "user-agent": "micronit-review",
           ...body === void 0 ? {} : { "content-type": "application/json" }
         },
         body: body === void 0 ? void 0 : JSON.stringify(body),
@@ -7769,7 +7769,7 @@ var Router = class {
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
-    const headers = { "content-type": "application/json", "user-agent": "vigil-review" };
+    const headers = { "content-type": "application/json", "user-agent": "micronit-review" };
     if (s.key) headers.authorization = `Bearer ${s.key}`;
     let res;
     try {
@@ -8076,7 +8076,7 @@ function parseConfig(text) {
   } catch (e) {
     throw new ConfigError(`invalid YAML: ${e.message.split("\n")[0]}`);
   }
-  const root = obj(doc, ".vigil.yml");
+  const root = obj(doc, ".micronit.yml");
   unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
   if (root.instructions !== void 0) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
@@ -8126,9 +8126,9 @@ function resolveProviders(cfg, env) {
   if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
   const out = [];
   for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.VIGIL_OLLAMA || env.OLLAMA_HOST) {
+    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
       const copy = { ...p };
-      const model = env[`VIGIL_${p.name.toUpperCase()}_MODEL`];
+      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
       if (model) copy.model = model;
       out.push(copy);
     }
@@ -8234,8 +8234,8 @@ var Repo = class {
 
 // src/publish.ts
 import { createHash } from "node:crypto";
-var FINDING_MARK = /<!-- vigil:f v1 ([0-9a-f]{16}) -->/;
-var SUMMARY_MARK = /<!-- vigil:summary v1 ([A-Za-z0-9+/=]+) -->/;
+var FINDING_MARK = /<!-- micronit:f v1 ([0-9a-f]{16}) -->/;
+var SUMMARY_MARK = /<!-- micronit:summary v1 ([A-Za-z0-9+/=]+) -->/;
 function fingerprint(f, files) {
   let anchor = "";
   const file = files.get(f.file);
@@ -8260,7 +8260,7 @@ ${f.suggestion.replace(/<!--/g, "<\u200B!--")}
 ${fence}`);
   }
   if (f.source === "static") parts.push(`<sub>Deterministic check \`${f.rule}\`</sub>`);
-  parts.push(`<!-- vigil:f v1 ${fingerprint(f, files)} -->`);
+  parts.push(`<!-- micronit:f v1 ${fingerprint(f, files)} -->`);
   const c = { path: f.file, line: f.line, side: "RIGHT", body: parts.join("\n\n") };
   if (f.startLine < f.line) {
     c.start_line = f.startLine;
@@ -8268,7 +8268,7 @@ ${fence}`);
   }
   return c;
 }
-var ADDRESSED_MARK = "<!-- vigil:addressed v1 -->";
+var ADDRESSED_MARK = "<!-- micronit:addressed v1 -->";
 function addressedReply(sha) {
   return `Addressed as of \`${sha.slice(0, 7)}\`.
 
@@ -8302,7 +8302,7 @@ function readState(body) {
   }
 }
 function formatSummary(i) {
-  const lines = ["### Vigil review"];
+  const lines = ["### Micronit review"];
   const sha = i.state.sha.slice(0, 7);
   if (i.posted === 0 && i.unplaced.length === 0) {
     lines.push(i.openEarlier > 0 ? `No new findings at \`${sha}\`. ${i.openEarlier} earlier finding${i.openEarlier === 1 ? " is" : "s are"} still open.` : `No findings at \`${sha}\`.`);
@@ -8322,7 +8322,7 @@ function formatSummary(i) {
   lines.push(
     "",
     `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} \xB7 ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} \xB7 ${tokens.toLocaleString("en-US")} tokens${i.providers.length ? ` \xB7 ${i.providers.join(", ")}` : ""}</sub>`,
-    `<!-- vigil:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`
+    `<!-- micronit:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`
   );
   return lines.join("\n");
 }
@@ -9485,9 +9485,9 @@ async function isFixed(router, repo, headRef, claim, path, line) {
 }
 
 // src/run.ts
-var CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+var CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 async function fetchCommits(serverUrl, repository, token, shas) {
-  const dir = await mkdtemp(join(tmpdir(), "vigil-"));
+  const dir = await mkdtemp(join(tmpdir(), "micronit-"));
   const repo = new Repo(dir);
   await repo.run(["init", "--bare", "--quiet", "."]);
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -9537,7 +9537,7 @@ async function runOnPullRequest(o) {
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;
       log(`configuration error: ${e.message}`);
-      throw new Error(`.vigil.yml on the base branch is invalid: ${e.message}`);
+      throw new Error(`.micronit.yml on the base branch is invalid: ${e.message}`);
     }
     if (pr.draft && cfg.skipDrafts) return none("draft pull request");
     if (cfg.skipAuthors.includes(pr.author)) return none(`author ${pr.author} is in skip_authors`);
@@ -9692,7 +9692,7 @@ var KEY_INPUTS = {
   "cerebras-api-key": "CEREBRAS_API_KEY",
   "groq-api-key": "GROQ_API_KEY",
   "openrouter-api-key": "OPENROUTER_API_KEY",
-  "llm-api-key": "VIGIL_LLM_API_KEY"
+  "llm-api-key": "MICRONIT_LLM_API_KEY"
 };
 async function main() {
   const secrets = [];
@@ -9713,8 +9713,8 @@ async function main() {
   let force = input("force") === "true";
   if (!prNumber && event.issue?.pull_request && event.comment) {
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
-    if (!allowed || !/^\s*\/vigil\s+review\s*$/m.test(event.comment.body ?? "")) {
-      log("comment is not a /vigil review command from a collaborator; nothing to do");
+    if (!allowed || !/^\s*\/micronit\s+review\s*$/m.test(event.comment.body ?? "")) {
+      log("comment is not a /micronit review command from a collaborator; nothing to do");
       return 0;
     }
     prNumber = event.issue.number;
@@ -9764,7 +9764,7 @@ async function main() {
 main().then(
   (code) => process.exit(code),
   (e) => {
-    console.log(`::error::Vigil failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
+    console.log(`::error::Micronit failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
     process.exit(1);
   }
 );

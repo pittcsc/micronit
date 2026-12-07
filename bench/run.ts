@@ -67,9 +67,9 @@ function config(): Config {
 
 function newRouter(cfg: Config): Router {
   const providers = resolveProviders(cfg, process.env);
-  if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or VIGIL_OLLAMA=1)");
+  if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or MICRONIT_OLLAMA=1)");
   return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
-    log: (m) => process.env.VIGIL_BENCH_VERBOSE && console.error(`    ${m}`),
+    log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`),
   });
 }
 

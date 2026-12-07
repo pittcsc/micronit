@@ -1,4 +1,4 @@
-# Vigil build plan
+# Micronit build plan
 
 Goal: open-source PR reviewer, GitHub Actions only, $0 normal operation.
 
@@ -12,7 +12,7 @@ Goal: open-source PR reviewer, GitHub Actions only, $0 normal operation.
 ## Steps
 - [ ] Research: OSS reviewers (PR-Agent etc.), free LLM tiers (background agents)
 - [ ] Core: diff parsing, line mapping, git helpers
-- [ ] Config: `.vigil.yml` from the base ref, validated, with defaults
+- [ ] Config: `.micronit.yml` from the base ref, validated, with defaults
 - [ ] Static analysis: built-in deterministic checks on added lines
 - [ ] Context retrieval: enclosing scopes, definitions, callers, tests, schemas
 - [ ] LLM layer: providers, fallback, rate limiting, token budget

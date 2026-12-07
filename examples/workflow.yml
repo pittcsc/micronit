@@ -1,5 +1,5 @@
-# Copy to .github/workflows/vigil.yml.
-name: Vigil review
+# Copy to .github/workflows/micronit.yml.
+name: Micronit review
 
 on:
   pull_request:
@@ -10,7 +10,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: vigil-${{ github.event.pull_request.number }}
+  group: micronit-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 
 jobs:
@@ -18,9 +18,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # No checkout: Vigil fetches the commits itself into a bare repository and
+      # No checkout: Micronit fetches the commits itself into a bare repository and
       # only reads them. Pin to a commit SHA; this job holds your model key.
-      - uses: pittcsc/vigil@main
+      - uses: pittcsc/micronit@main
         with:
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
           # Optional extra providers, tried in order when one is rate limited:

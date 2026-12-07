@@ -7578,7 +7578,7 @@ function parseConfig(text) {
   } catch (e) {
     throw new ConfigError(`invalid YAML: ${e.message.split("\n")[0]}`);
   }
-  const root = obj(doc, ".vigil.yml");
+  const root = obj(doc, ".micronit.yml");
   unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
   if (root.instructions !== void 0) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
@@ -7628,9 +7628,9 @@ function resolveProviders(cfg, env) {
   if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
   const out = [];
   for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.VIGIL_OLLAMA || env.OLLAMA_HOST) {
+    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
       const copy = { ...p };
-      const model = env[`VIGIL_${p.name.toUpperCase()}_MODEL`];
+      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
       if (model) copy.model = model;
       out.push(copy);
     }
@@ -7990,7 +7990,7 @@ var Router = class {
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
-    const headers = { "content-type": "application/json", "user-agent": "vigil-review" };
+    const headers = { "content-type": "application/json", "user-agent": "micronit-review" };
     if (s.key) headers.authorization = `Bearer ${s.key}`;
     let res;
     try {
@@ -9145,7 +9145,7 @@ ${f.body}`);
 }
 
 // src/run.ts
-var CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+var CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 async function loadConfig(repo, ref) {
   for (const path of CONFIG_PATHS) {
     const text = await repo.show(ref, path, 1e5);
@@ -9155,9 +9155,9 @@ async function loadConfig(repo, ref) {
 }
 
 // src/cli.ts
-var HELP = `vigil - review a local branch with the same pipeline the GitHub Action uses
+var HELP = `micronit - review a local branch with the same pipeline the GitHub Action uses
 
-Usage: vigil review [options]
+Usage: micronit review [options]
 
   --repo <dir>     repository to review (default: current directory)
   --base <ref>     base branch or commit (default: origin/HEAD, else main/master)
@@ -9167,7 +9167,7 @@ Usage: vigil review [options]
   --verbose        log progress to stderr
 
 Needs one provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY,
-GROQ_API_KEY or OPENROUTER_API_KEY), or VIGIL_OLLAMA=1 for a local Ollama.
+GROQ_API_KEY or OPENROUTER_API_KEY), or MICRONIT_OLLAMA=1 for a local Ollama.
 Reads committed content only: uncommitted changes are not reviewed.`;
 async function main() {
   const { values, positionals } = parseArgs({
@@ -9187,7 +9187,7 @@ async function main() {
     return values.help ? 0 : 2;
   }
   const repo = new Repo(values.repo);
-  const log = values.verbose ? (m) => console.error(`[vigil] ${m}`) : () => {
+  const log = values.verbose ? (m) => console.error(`[micronit] ${m}`) : () => {
   };
   const head = await repo.resolve(values.head);
   if (!head) throw new Error(`cannot resolve head "${values.head}"`);
@@ -9202,7 +9202,7 @@ async function main() {
   const ignored = makeIgnore(cfg.ignore);
   const files = parseDiff(await repo.diff(mergeBase, head)).filter((f) => !ignored(f.path));
   const providers = resolveProviders(cfg, process.env);
-  if (providers.length === 0) console.error("vigil: no provider key found; running deterministic checks only");
+  if (providers.length === 0) console.error("micronit: no provider key found; running deterministic checks only");
   const router = new Router(
     providers,
     { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: cfg.limits.maxWaitSeconds },
@@ -9237,7 +9237,7 @@ ${result.findings.length} finding(s) \xB7 ${s.filesReviewed} file(s) \xB7 ${s.ca
 main().then(
   (code) => process.exit(code),
   (e) => {
-    console.error(`vigil: ${e.message}`);
+    console.error(`micronit: ${e.message}`);
     process.exit(1);
   }
 );

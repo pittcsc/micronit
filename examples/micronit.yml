@@ -1,5 +1,5 @@
-# Copy to .vigil.yml in the repository root. Every key is optional.
-# Vigil reads this file from the BASE branch, so a pull request cannot change
+# Copy to .micronit.yml in the repository root. Every key is optional.
+# Micronit reads this file from the BASE branch, so a pull request cannot change
 # the rules it is reviewed under.
 
 # Plain-language guidance for this codebase. The most useful lines are the
@@ -32,7 +32,7 @@ review:
 #   - name: my-server          # any OpenAI-compatible endpoint
 #     base_url: https://llm.example.com/v1
 #     model: qwen3-coder
-#     api_key_env: VIGIL_LLM_API_KEY
+#     api_key_env: MICRONIT_LLM_API_KEY
 #     max_input_tokens: 32000
 #     rpm: 30
 #     tpm: 100000

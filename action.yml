@@ -1,6 +1,6 @@
-name: Vigil Review
+name: Micronit Review
 description: AI pull request review on free-tier or local models. Finds real bugs, verifies each one, posts inline comments.
-author: Vigil contributors
+author: Micronit contributors
 branding:
   icon: eye
   color: gray-dark
@@ -17,7 +17,7 @@ inputs:
   openrouter-api-key:
     description: OpenRouter key (for ":free" models).
   llm-api-key:
-    description: Key for a custom OpenAI-compatible provider declared in .vigil.yml with api_key_env VIGIL_LLM_API_KEY.
+    description: Key for a custom OpenAI-compatible provider declared in .micronit.yml with api_key_env MICRONIT_LLM_API_KEY.
   sarif:
     description: Path to a SARIF file from an earlier analyzer step. Results on added lines are verified and posted with the review.
   fail-on:

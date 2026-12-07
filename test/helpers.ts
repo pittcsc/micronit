@@ -10,7 +10,7 @@ export function git(dir: string, ...args: string[]): string {
 
 /** Creates a repo with one commit per entry; returns the directory and commit SHAs. */
 export function makeRepo(commits: Record<string, string | null>[]): { dir: string; shas: string[] } {
-  const dir = mkdtempSync(join(tmpdir(), "vigil-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "micronit-test-"));
   git(dir, "init", "-q", "-b", "main");
   const shas: string[] = [];
   for (const [i, files] of commits.entries()) {

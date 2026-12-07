@@ -24,7 +24,7 @@ export interface ProviderConfig {
  * Free-tier presets. Limits are deliberately a little under the published
  * numbers; they are a client-side throttle, and the server's 429 is still
  * honoured. Checked 2026-12; providers change these often, so every field can
- * be overridden in `.vigil.yml`.
+ * be overridden in `.micronit.yml`.
  */
 export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
   gemini: {
@@ -248,7 +248,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
   };
 }
 
-/** Parses and validates `.vigil.yml`. Unknown keys are errors so typos do not silently do nothing. */
+/** Parses and validates `.micronit.yml`. Unknown keys are errors so typos do not silently do nothing. */
 export function parseConfig(text: string | undefined): Config {
   const cfg = defaultConfig();
   if (!text || !text.trim()) return cfg;
@@ -258,7 +258,7 @@ export function parseConfig(text: string | undefined): Config {
   } catch (e) {
     throw new ConfigError(`invalid YAML: ${(e as Error).message.split("\n")[0]}`);
   }
-  const root = obj(doc, ".vigil.yml");
+  const root = obj(doc, ".micronit.yml");
   unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
 
   if (root.instructions !== undefined) {
@@ -316,16 +316,16 @@ export function parseConfig(text: string | undefined): Config {
 /**
  * The providers to try, in order. With no `providers` list in the config, every
  * preset whose key is present in the environment is used; Ollama joins only
- * when OLLAMA_HOST or VIGIL_OLLAMA is set, since a keyless preset is otherwise
+ * when OLLAMA_HOST or MICRONIT_OLLAMA is set, since a keyless preset is otherwise
  * indistinguishable from "configured".
  */
 export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderConfig[] {
   if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
   const out: ProviderConfig[] = [];
   for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.VIGIL_OLLAMA || env.OLLAMA_HOST) {
+    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
       const copy = { ...p };
-      const model = env[`VIGIL_${p.name.toUpperCase()}_MODEL`];
+      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
       if (model) copy.model = model;
       out.push(copy);
     }

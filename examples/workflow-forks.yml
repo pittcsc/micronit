@@ -3,13 +3,13 @@
 # GitHub gives fork pull requests no secrets and a read-only token under the
 # `pull_request` event, and blocks `pull_request_target` on public repositories
 # by default. `workflow_run` runs from the default branch with secrets after an
-# unprivileged workflow finishes. That is safe here because Vigil never checks
+# unprivileged workflow finishes. That is safe here because Micronit never checks
 # out or runs pull request code; it takes only the head commit SHA from the
 # event and reads the commits through git.
 #
-# ---- File 1: .github/workflows/vigil-trigger.yml ----------------------------
+# ---- File 1: .github/workflows/micronit-trigger.yml ----------------------------
 #
-# name: Vigil trigger
+# name: Micronit trigger
 # on:
 #   pull_request:
 #     types: [opened, synchronize, reopened, ready_for_review]
@@ -20,12 +20,12 @@
 #     steps:
 #       - run: "true"
 #
-# ---- File 2: .github/workflows/vigil.yml (this file) ------------------------
-name: Vigil review
+# ---- File 2: .github/workflows/micronit.yml (this file) ------------------------
+name: Micronit review
 
 on:
   workflow_run:
-    workflows: ["Vigil trigger"]
+    workflows: ["Micronit trigger"]
     types: [completed]
 
 permissions:
@@ -33,7 +33,7 @@ permissions:
   pull-requests: write
 
 concurrency:
-  group: vigil-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
+  group: micronit-${{ github.event.workflow_run.head_repository.full_name }}-${{ github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
 jobs:
@@ -41,6 +41,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: pittcsc/vigil@main
+      - uses: pittcsc/micronit@main
         with:
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
