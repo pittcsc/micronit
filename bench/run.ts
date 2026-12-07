@@ -41,6 +41,10 @@ const { values: args } = parseArgs({
     "lookup-rounds": { type: "string" },
     "chunk-tokens": { type: "string" },
     passes: { type: "string" },
+    /** "model" asks a generative model; "decision" asks the decision model about each pair. */
+    judge: { type: "string", default: "model" },
+    /** Use only providers whose name starts with this, e.g. "ollama". */
+    providers: { type: "string" },
     prefetch: { type: "boolean", default: false },
   },
 });
@@ -79,7 +83,7 @@ function config(): Config {
 }
 
 function newRouter(cfg: Config): Router {
-  const providers = resolveProviders(cfg, process.env);
+  const providers = resolveProviders(cfg, process.env).filter((p) => !args.providers || p.name.startsWith(args.providers));
   if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or MICRONIT_OLLAMA=1)");
   return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
     log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`),
@@ -169,8 +173,33 @@ const JUDGE_SYSTEM = `You are evaluating an AI code review tool. You are given t
 For each finding, decide whether it identifies the SAME underlying issue as one of the golden issues. Accept semantic matches: different wording is fine if it is the same problem in the same code. A finding about a different problem, even in the same function, is not a match.
 Respond with ONLY a JSON object: {"matches":[{"finding":<finding number>,"golden":<golden number or null>,"reasoning":"brief"}]} with one entry per finding.`;
 
+/**
+ * Judge that uses no generative quota: one yes/no question for each pair of
+ * finding and known defect. A finding matches the defect with the highest
+ * probability, if that probability is 0.5 or more.
+ */
+async function judgeByDecision(router: Router, golden: Golden, findings: Finding[]): Promise<(number | null)[]> {
+  const out: (number | null)[] = [];
+  for (const f of findings) {
+    let best: number | null = null;
+    let bestP = 0.5;
+    for (const [gi, g] of golden.comments.entries()) {
+      let p: number | undefined;
+      for (let attempt = 0; attempt < 8 && p === undefined; attempt++) {
+        p = await router.decide(`Known defect, confirmed by a human reviewer:\n${g.comment}\n\nFinding from a review tool:\n[${f.file}:${f.line}] ${f.title}\n${f.body}`, "Do the finding and the known defect describe the same underlying problem in the same code? Answer no if they are about different problems, even in the same file.");
+        if (p === undefined) await new Promise((r) => setTimeout(r, 8_000));
+      }
+      if (p === undefined) throw new Error("decision judge did not answer");
+      if (p >= bestP) [best, bestP] = [gi, p];
+    }
+    out.push(best);
+  }
+  return out;
+}
+
 async function judge(router: Router, golden: Golden, findings: Finding[]): Promise<(number | null)[]> {
   if (findings.length === 0) return [];
+  if (args.judge === "decision") return judgeByDecision(router, golden, findings);
   const user = `Golden issues:\n${golden.comments.map((c, i) => `G${i + 1}. ${c.comment}`).join("\n")}\n\nTool findings:\n${findings.map((f, i) => `F${i + 1}. [${f.file}:${f.line}] ${f.title}\n${f.body}`).join("\n\n")}`;
   const res = await router.chat({ messages: [{ role: "system", content: JUDGE_SYSTEM }, { role: "user", content: user }], schema: { name: "judge", schema: { type: "object" } }, stage: "verify", maxOutputTokens: 1500 });
   const parsed = extractJson(res.text) as { matches?: { finding?: unknown; golden?: unknown }[] } | undefined;
@@ -212,7 +241,9 @@ async function runMartian(): Promise<CaseResult[]> {
     }
     return out;
   }
-  const judgeRouter = newRouter(config());
+  const judgeRouter = args.judge === "decision"
+    ? new Router([], { maxInputTokens: 1e9, maxOutputTokens: 1, maxCalls: 1e6, maxWaitSeconds: 0 }, process.env, { decision: resolveDecision(defaultConfig(), process.env) })
+    : newRouter(config());
   for (const g of selected) {
     const name = g.url.replace("https://github.com/", "");
     try {
