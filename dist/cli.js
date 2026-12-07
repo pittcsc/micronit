@@ -7393,8 +7393,12 @@ var PROVIDER_PRESETS = {
     name: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-4-hydrogen",
-    // Measured 2026-12: the free tier gives gemini-4-hydrogen 20 requests a day.
-    fallbackModels: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
+    // Measured 2026-12: the free tier gives each strong model 20 requests a day
+    // (gemini-3.5-flash shares the gemini-3.6-flash quota). The strong model is
+    // kept for detection; verification uses the decision model and a lite model.
+    fallbackModels: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
+    verifyModel: "gemini-3.5-flash-lite",
+    timeoutSeconds: 60,
     decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
