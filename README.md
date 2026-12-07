@@ -209,6 +209,17 @@ node --experimental-strip-types bench/run.ts --suite local
 
 The runner measures precision, recall, the false positive rate on correct pull requests, time, and tokens for each pull request.
 
+Options of the runner:
+
+| Option | Function |
+|---|---|
+| `--limit 10` | Runs only the first 10 pull requests. Use it when the daily quota is small. |
+| `--judge decision` | The decision model decides if a finding agrees with a known defect. This uses no quota of the generative models. |
+| `--providers ollama` | Uses only the providers whose name starts with this text. |
+| `--chunk-tokens 30000` | Sets `review.detect_chunk_tokens` for the run. |
+| `--passes 3` | Sets `review.detect_passes` for the run. |
+| `--no-context`, `--no-verify`, `--no-decision` | Stops one part of the pipeline, to measure its effect. |
+
 [docs/BENCHMARK.md](docs/BENCHMARK.md) gives the method and the measured results:
 
 - On the local suite, the free Gemini lite model with the decision model had a precision of 1.00 and a recall of 0.90. The median time was 7 seconds.
