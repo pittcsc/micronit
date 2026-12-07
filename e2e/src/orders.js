@@ -32,3 +32,7 @@ export function pageOf(items, page, size) {
   const start = page * size;
   return items.slice(start, start + size - 1);
 }
+
+export function orderCount(db) {
+  return db.query("SELECT count(*) FROM orders");
+}
