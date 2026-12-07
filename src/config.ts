@@ -9,6 +9,11 @@ export interface ProviderConfig {
   verifyModel?: string;
   /** Cheaper model for simple steps (is an earlier finding fixed, the overview); defaults to `model`. */
   decisionModel?: string;
+  /**
+   * More models on the same endpoint and key, tried in order after `model`.
+   * Free tiers cap each model separately, so a chain multiplies the daily allowance.
+   */
+  fallbackModels?: string[];
   /** Name of the environment variable holding the key. Empty for keyless local servers. */
   apiKeyEnv: string;
   /** Requests per minute the client allows itself. */
@@ -33,6 +38,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     name: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-4-hydrogen",
+    // Measured 2026-12: the free tier gives gemini-4-hydrogen 20 requests a day.
+    fallbackModels: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
     decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
@@ -232,7 +239,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     return { ...preset };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key: string, fallback: string | undefined): string | undefined => {
@@ -259,6 +266,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     model,
     verifyModel: str("verify_model", preset?.verifyModel),
     decisionModel: str("decision_model", preset?.decisionModel),
+    fallbackModels: o.fallback_models === undefined ? (o.model === undefined ? preset?.fallbackModels : undefined) : strList(o, "fallback_models", where, []),
     apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
     rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 100_000),
     tpm: num(o, "tpm", where, preset?.tpm ?? 30_000, 1_000, 1e9),
@@ -348,15 +356,28 @@ export function parseConfig(text: string | undefined): Config {
  * indistinguishable from "configured".
  */
 export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderConfig[] {
-  if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
-  const out: ProviderConfig[] = [];
-  for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
-      const copy = { ...p };
-      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
-      if (model) copy.model = model;
-      out.push(copy);
+  let chosen: ProviderConfig[];
+  if (cfg.providers.length > 0) chosen = cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
+  else {
+    chosen = [];
+    for (const p of Object.values(PROVIDER_PRESETS)) {
+      if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
+        const copy = { ...p };
+        const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
+        if (model) {
+          copy.model = model;
+          // An explicit model choice is a choice of that model, not of the preset's chain.
+          copy.fallbackModels = undefined;
+        }
+        chosen.push(copy);
+      }
     }
+  }
+  // Each fallback model becomes its own entry with its own rate-limit state.
+  const out: ProviderConfig[] = [];
+  for (const p of chosen) {
+    out.push({ ...p, fallbackModels: undefined });
+    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: undefined });
   }
   return out;
 }

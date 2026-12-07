@@ -36,6 +36,7 @@ review:
 #     base_url: https://llm.example.com/v1
 #     model: qwen3-coder
 #     decision_model: qwen3-coder-small   # optional cheaper model for simple steps
+#     fallback_models: [qwen3-coder-small] # optional: tried in order after model
 #     api_key_env: MICRONIT_LLM_API_KEY
 #     max_input_tokens: 32000
 #     rpm: 30

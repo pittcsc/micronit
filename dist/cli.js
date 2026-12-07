@@ -7393,6 +7393,8 @@ var PROVIDER_PRESETS = {
     name: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-4-hydrogen",
+    // Measured 2026-12: the free tier gives gemini-4-hydrogen 20 requests a day.
+    fallbackModels: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"],
     decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
@@ -7541,7 +7543,7 @@ function parseProvider(raw, i) {
     return { ...preset2 };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key, fallback) => {
@@ -7567,6 +7569,7 @@ function parseProvider(raw, i) {
     model,
     verifyModel: str("verify_model", preset?.verifyModel),
     decisionModel: str("decision_model", preset?.decisionModel),
+    fallbackModels: o.fallback_models === void 0 ? o.model === void 0 ? preset?.fallbackModels : void 0 : strList(o, "fallback_models", where, []),
     apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
     rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 1e5),
     tpm: num(o, "tpm", where, preset?.tpm ?? 3e4, 1e3, 1e9),
@@ -7638,15 +7641,26 @@ function parseConfig(text) {
   return cfg;
 }
 function resolveProviders(cfg, env) {
-  if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
-  const out = [];
-  for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
-      const copy = { ...p };
-      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
-      if (model) copy.model = model;
-      out.push(copy);
+  let chosen;
+  if (cfg.providers.length > 0) chosen = cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
+  else {
+    chosen = [];
+    for (const p of Object.values(PROVIDER_PRESETS)) {
+      if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
+        const copy = { ...p };
+        const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
+        if (model) {
+          copy.model = model;
+          copy.fallbackModels = void 0;
+        }
+        chosen.push(copy);
+      }
     }
+  }
+  const out = [];
+  for (const p of chosen) {
+    out.push({ ...p, fallbackModels: void 0 });
+    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: void 0 });
   }
   return out;
 }
@@ -8045,6 +8059,7 @@ var Router = class {
           continue;
         }
         if (err.kind === "auth") s.dead = true;
+        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 3e5) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
         else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
         else s.blockedUntil = this.now() + (err.kind === "fatal" ? 2e3 : 1500 * 2 ** s.failures);
@@ -8088,7 +8103,10 @@ var Router = class {
       throw new ProviderError("transient", `network error: ${e.message}`);
     }
     if (res.status === 429) {
-      throw new ProviderError("rate", "rate limited (429)", retryAfterMs(res.headers));
+      const body2 = await res.text().catch(() => "");
+      const wait = retryAfterMs(res.headers) ?? retryDelayFromBody(body2);
+      const daily = /per day|daily|PerDay/i.test(body2);
+      throw new ProviderError("rate", daily ? "daily quota exhausted (429)" : "rate limited (429)", daily ? Math.max(wait ?? 0, 36e5) : wait);
     }
     if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
     const text = await res.text();
@@ -8131,6 +8149,13 @@ function retryAfterMs(h) {
   if (Number.isFinite(secs)) return Math.max(0, secs * 1e3);
   const date = Date.parse(raw);
   return Number.isNaN(date) ? void 0 : Math.max(0, date - Date.now());
+}
+function retryDelayFromBody(body) {
+  const m = /"retryDelay"\s*:\s*"([\d.]+)s"/.exec(body);
+  if (m) return Number(m[1]) * 1e3;
+  const p = /retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(body);
+  if (!p || !p[1] && !p[2] && !p[3]) return void 0;
+  return (Number(p[1] ?? 0) * 3600 + Number(p[2] ?? 0) * 60 + Number(p[3] ?? 0)) * 1e3;
 }
 function redact(text, ...secrets) {
   let out = text;

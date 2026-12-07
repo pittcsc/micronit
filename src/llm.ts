@@ -241,6 +241,8 @@ export class Router {
           continue;
         }
         if (err.kind === "auth") s.dead = true;
+        // A wait longer than a run can last means the quota is gone for today: stop using this provider.
+        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 300_000) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
         else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
         // Overload and network errors clear up on their own; back off 3s, 6s, 12s, 24s.
@@ -290,7 +292,11 @@ export class Router {
     }
 
     if (res.status === 429) {
-      throw new ProviderError("rate", "rate limited (429)", retryAfterMs(res.headers));
+      // Some providers put the wait and the exhausted quota in the body, not in a header.
+      const body = await res.text().catch(() => "");
+      const wait = retryAfterMs(res.headers) ?? retryDelayFromBody(body);
+      const daily = /per day|daily|PerDay/i.test(body);
+      throw new ProviderError("rate", daily ? "daily quota exhausted (429)" : "rate limited (429)", daily ? Math.max(wait ?? 0, 3_600_000) : wait);
     }
     if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
     const text = await res.text();
@@ -341,6 +347,15 @@ function retryAfterMs(h: Headers): number | undefined {
   if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
   const date = Date.parse(raw);
   return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+/** Reads "retryDelay": "37s" or "Please retry in 10h24m23.7s" from an error body. */
+export function retryDelayFromBody(body: string): number | undefined {
+  const m = /"retryDelay"\s*:\s*"([\d.]+)s"/.exec(body);
+  if (m) return Number(m[1]) * 1000;
+  const p = /retry in (?:(\d+)h)?(?:(\d+)m)?(?:([\d.]+)s)?/i.exec(body);
+  if (!p || (!p[1] && !p[2] && !p[3])) return undefined;
+  return (Number(p[1] ?? 0) * 3600 + Number(p[2] ?? 0) * 60 + Number(p[3] ?? 0)) * 1000;
 }
 
 export function redact(text: string, ...secrets: string[]): string {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BudgetExceeded, NoProviderAvailable, Router, extractJson, redact } from "../src/llm.ts";
+import { BudgetExceeded, NoProviderAvailable, Router, extractJson, redact, retryDelayFromBody } from "../src/llm.ts";
 import { fakeFetch, provider } from "./helpers.ts";
 
 const budget = { maxInputTokens: 100_000, maxOutputTokens: 10_000, maxCalls: 10, maxWaitSeconds: 60 };
@@ -179,4 +179,28 @@ test("a decision that cannot be had is undefined, never a guess", async () => {
   assert.equal(ok.calls.length, 2);
   const broke = new Router([provider()], { ...budget, maxCalls: 0 }, env, { fetch: ok.fetch, decision: DECISION });
   assert.equal(await broke.decide("x", "q"), undefined);
+});
+
+test("an exhausted daily quota retires the model at once and the next in the chain takes over", async () => {
+  const c = clock();
+  const body = JSON.stringify({ error: { message: "Quota exceeded ... Generate content requests per day limit exceeded on Free Tier.\nPlease retry in 10h24m23.7s.", details: [{ retryDelay: "37463s" }] } });
+  let p1 = 0;
+  const f = (async (url: string | URL | Request) => {
+    if (String(url).includes("p1.")) {
+      p1++;
+      return new Response(body, { status: 429 });
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  }) as typeof fetch;
+  const r = new Router([provider(), p2], budget, env, { fetch: f, ...c });
+  for (let i = 0; i < 3; i++) assert.equal((await r.chat(req)).provider, "p2");
+  assert.equal(p1, 1);
+  assert.equal(c.elapsed(), 0);
+  // Alone, it fails fast instead of sleeping through the wait allowance.
+  const solo = new Router([provider()], budget, env, { fetch: f, ...clock() });
+  await assert.rejects(solo.chat(req), NoProviderAvailable);
+
+  assert.equal(retryDelayFromBody('"retryDelay": "37s"'), 37_000);
+  assert.equal(retryDelayFromBody("Please retry in 1h2m3s."), 3_723_000);
+  assert.equal(retryDelayFromBody("no hint"), undefined);
 });

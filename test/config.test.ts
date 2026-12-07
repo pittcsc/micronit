@@ -58,12 +58,19 @@ test("rejects typos, bad values and unsafe provider URLs", () => {
 test("providers resolve from whichever keys are present, in preference order", () => {
   const cfg = defaultConfig();
   assert.deepEqual(resolveProviders(cfg, {}), []);
-  assert.deepEqual(resolveProviders(cfg, { GROQ_API_KEY: "g", GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini", "groq"]);
+  const both = resolveProviders(cfg, { GROQ_API_KEY: "g", GEMINI_API_KEY: "k" });
+  // Gemini expands into its model chain, each entry separately rate limited; other providers follow.
+  assert.deepEqual(both.map((p) => p.name), ["gemini", "gemini:gemini-3.8-flash", "gemini:gemini-3.6-flash", "gemini:gemini-3.5-flash", "gemini:gemini-3.5-flash-lite", "groq"]);
+  assert.deepEqual([both[0]!.model, both[1]!.model, both[1]!.apiKeyEnv], ["gemini-4-hydrogen", "gemini-3.8-flash", "GEMINI_API_KEY"]);
+  assert.deepEqual(resolveProviders(cfg, { GEMINI_API_KEY: "k", MICRONIT_GEMINI_MODEL: "gemini-3.5-flash" }).map((p) => p.model), ["gemini-3.5-flash"]);
   assert.deepEqual(resolveProviders(cfg, { MICRONIT_OLLAMA: "1" }).map((p) => p.name), ["ollama"]);
   assert.equal(resolveProviders(cfg, { GROQ_API_KEY: "g", MICRONIT_GROQ_MODEL: "other" })[0]!.model, "other");
   // An explicit list keeps its order and drops entries whose key is missing.
   const explicit = parseConfig("providers: [groq, gemini]");
-  assert.deepEqual(resolveProviders(explicit, { GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini"]);
+  assert.equal(resolveProviders(explicit, { GEMINI_API_KEY: "k" })[0]!.name, "gemini");
+  assert.ok(resolveProviders(explicit, { GEMINI_API_KEY: "k" }).every((p) => p.name.startsWith("gemini")));
+  const pinned = parseConfig("providers: [{ name: gemini, model: gemini-3.5-flash }]");
+  assert.deepEqual(resolveProviders(pinned, { GEMINI_API_KEY: "k" }).map((p) => p.model), ["gemini-3.5-flash"]);
 });
 
 test("ignore globs", () => {
