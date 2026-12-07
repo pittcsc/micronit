@@ -222,15 +222,17 @@ export class Router {
       const s = this.states[ready]!;
       s.window.push({ at: this.now(), tokens: promptTokens });
       this.usage.calls++;
+      const sentAt = this.now();
       try {
         const res = await this.send(s, req);
+        this.log(`${req.stage} via ${s.cfg.name}: ${((this.now() - sentAt) / 1000).toFixed(1)}s, ${res.inputTokens || promptTokens} in / ${res.outputTokens} out`);
         s.failures = 0;
         this.record(s.cfg.name, res.inputTokens || promptTokens, res.outputTokens);
         return res;
       } catch (e) {
         const err = e as ProviderError;
         lastError = `${s.cfg.name}: ${err.message}`;
-        this.log(`provider ${s.cfg.name} failed: ${err.message}`);
+        this.log(`provider ${s.cfg.name} failed after ${((this.now() - sentAt) / 1000).toFixed(1)}s: ${err.message.split("\n")[0]!.slice(0, 160)}`);
         // The request was sent, so count its prompt against the budget even though it failed.
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
         if (err.kind === "truncated" && !req.retriedTruncation) {
@@ -270,6 +272,7 @@ export class Router {
       temperature: 0.1,
       max_tokens: req.retriedTruncation ? (req.maxOutputTokens ?? cfg.maxOutputTokens) : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens),
     };
+    if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
@@ -283,7 +286,7 @@ export class Router {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout((cfg.timeoutSeconds ?? 120) * 1000),
         // A redirect could carry the key to another host.
         redirect: "error",
       });

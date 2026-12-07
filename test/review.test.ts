@@ -233,11 +233,28 @@ test("the decision-model gate drops a candidate before the generative verifier i
     const f = (async (url: string | URL | Request, init?: RequestInit) =>
       String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
     const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
-    const cfg = { ...defaultConfig(), decision: { enabled: true, gate } };
+    const cfg = { ...defaultConfig(), decision: { enabled: true, gate, accept: 0.9 } };
     const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.equal(res.findings.length, expectFindings, `p=${p} gate=${gate}`);
     assert.equal(chat.calls.filter(isVerify).length, expectVerifyCalls);
     if (expectFindings) assert.equal(res.findings[0]!.screen, p);
     else assert.deepEqual([res.rejected[0]!.verdict, res.stats.screened], ["screened", 1]);
+  }
+});
+
+test("when the generative verifier is unreachable, the decision model alone decides with the stricter bar", async () => {
+  const { repo, files, headRef } = await setup();
+  const decision = { url: "https://d.example/decisions", model: "dec-1", apiKeyEnv: "P1_KEY", rpm: 100, tpm: 1_000_000, maxInputTokens: 50_000 };
+  for (const [p, expectFindings] of [[0.97, 1], [0.6, 0]] as const) {
+    // Detection answers; every verification call is refused for the day.
+    const chat = fakeFetch((c) => (isVerify(c) ? { status: 429 } : { content: JSON.stringify({ findings: [candidate()] }) }));
+    const f = (async (url: string | URL | Request, init?: RequestInit) =>
+      String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
+    const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: r });
+    assert.equal(res.findings.length, expectFindings, `p=${p}`);
+    assert.deepEqual([res.stats.decisionOnly, res.stats.unverified], expectFindings ? [1, 0] : [0, 1]);
+    // The run says that the full check did not happen.
+    assert.match(res.stats.incomplete ?? "", /decision model alone/);
   }
 });

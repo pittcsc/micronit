@@ -31,6 +31,10 @@ export interface ReviewStats {
   chunks: number;
   candidates: number;
   ungrounded: number;
+  /** Findings confirmed by the decision model alone, because no generative model could be reached. */
+  decisionOnly: number;
+  /** Candidates that no model could check; they are not published. */
+  unverified: number;
   /** Candidates dropped by the decision-model pre-screen. */
   screened: number;
   /** Extra lookups the verifier asked for. */
@@ -191,6 +195,14 @@ interface Verdict {
   evidence: string;
 }
 
+export const SCREEN_QUESTION =
+  "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.";
+
+/** Evidence given to the decision model for one candidate. */
+export function screenInput(f: Finding, fileDiff: string, code: string, context: string): string {
+  return `Claim by a code reviewer about a pull request:\nFile: ${safePath(f.file)} lines ${f.startLine}-${f.line}\n${f.title}\n${f.body}\n\nDiff of the file:\n${clip(fileDiff, 6_000).text}\n\nCurrent code around the claim:\n${clip(code, 6_000).text}${context ? `\n\nRelated definitions:\n${clip(context, 3_000).text}` : ""}`;
+}
+
 type Lookup = { tool: "search"; query: string } | { tool: "read"; path: string; line: number };
 
 /** Lookup requests in a verifier reply; anything malformed is dropped. */
@@ -252,7 +264,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
 
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus!.has(f.path));
@@ -368,10 +380,19 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const confirmed: Finding[] = [];
   const rejected: ReviewResult["rejected"] = [];
   if (input.skipVerify) confirmed.push(...pending.map((f) => ({ ...f, confidence: 1 })));
+  const decisionOnly = (f: Finding, screen: number | undefined): void => {
+    if (screen !== undefined && screen >= cfg.decision.accept) {
+      confirmed.push({ ...f, confidence: screen, screen });
+      stats.verified++;
+      stats.decisionOnly++;
+    } else stats.unverified++;
+  };
+  // Set when the generative models stop answering (budget, quota). From then on
+  // the decision model alone decides, with a stricter bar.
+  let generativeDown: string | undefined;
   await pool(input.skipVerify ? [] : pending, 2, async (f) => {
-    if (stats.incomplete || router.maxInputTokens === 0) return;
     const file = byPath.get(f.file)!;
-    const budget = Math.max(1_500, router.maxInputTokens - SYSTEM_OVERHEAD_TOKENS - 600);
+    const budget = Math.max(1_500, (router.maxInputTokens || 8_000) - SYSTEM_OVERHEAD_TOKENS - 600);
     const win = await retriever.window(f.file, f.line, 60, 40);
     if (!win) return;
     const fileDiff = clip(redactSecrets(renderFileDiff(file)), Math.floor(budget * 0.4)).text;
@@ -382,17 +403,18 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       const snips = await retriever.lookup(names, f.file, Math.floor(budget * 0.2), input.files).catch(() => []);
       context = redactSecrets(renderSnippets(snips.filter((s) => !(s.path === f.file && s.startLine >= win.start && s.endLine <= win.end))));
     }
+    // Cheap first check. The decision model reads the same evidence and returns a
+    // probability; candidates it is nearly sure are wrong skip the generative check.
+    const screen = await router.decide(screenInput(f, fileDiff, code, context), SCREEN_QUESTION);
     try {
-      // Cheap pre-screen. The decision model reads the same evidence and returns a
-      // probability; candidates it is nearly sure are wrong skip the generative check.
-      const screen = await router.decide(
-        `Claim by a code reviewer about a pull request:\nFile: ${safePath(f.file)} lines ${f.startLine}-${f.line}\n${f.title}\n${f.body}\n\nDiff of the file:\n${clip(fileDiff, 6_000).text}\n\nCurrent code around the claim:\n${clip(code, 6_000).text}${context ? `\n\nRelated definitions:\n${clip(context, 3_000).text}` : ""}`,
-        "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.",
-      );
       if (screen !== undefined && screen < cfg.decision.gate) {
         rejected.push({ finding: f, verdict: "screened", confidence: screen, reasoning: "decision model pre-screen", screen });
         stats.rejected++;
         stats.screened++;
+        return;
+      }
+      if (generativeDown || router.maxInputTokens === 0) {
+        decisionOnly(f, screen);
         return;
       }
       // The verifier may follow the code across files before it decides: each round
@@ -436,9 +458,14 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         stats.rejected++;
       }
     } catch (e) {
-      if (!stop(e)) throw e;
+      if (!(e instanceof BudgetExceeded || e instanceof NoProviderAvailable)) throw e;
+      generativeDown ??= e.message;
+      decisionOnly(f, screen);
     }
   });
+  if (generativeDown ?? (pending.length > 0 && router.maxInputTokens === 0 ? "no generative model is available" : undefined)) {
+    stats.incomplete ??= `${generativeDown ?? "no generative model is available"}; ${stats.decisionOnly} finding(s) were checked by the decision model alone and ${stats.unverified} candidate(s) could not be checked`;
+  }
 
   const findings = dedupe([...stat.direct, ...confirmed])
     .filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity))

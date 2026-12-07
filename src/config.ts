@@ -23,6 +23,10 @@ export interface ProviderConfig {
   /** Largest prompt, in tokens, this provider is sent. */
   maxInputTokens: number;
   maxOutputTokens: number;
+  /** Sent as `reasoning_effort` when set. Lower values make reasoning models faster and cheaper. */
+  reasoningEffort?: "low" | "medium" | "high";
+  /** Seconds to wait for one reply before treating the request as failed. */
+  timeoutSeconds?: number;
   /** "json_schema" (strict), "json_object", or "none" (prompt-only). */
   structured: "json_schema" | "json_object" | "none";
 }
@@ -128,8 +132,12 @@ export interface Config {
    * Decision model: a classifier that answers yes/no with a probability and no
    * generated text. `gate` drops a candidate before the (much more expensive)
    * generative verification when the probability that it is real is below it.
+   * `accept` is the probability needed to publish on the decision model alone,
+   * which happens only when no generative model can be reached.
+   * Defaults come from bench/calibrate.ts: every real defect scored 0.92 or
+   * more, and 20 of 21 false claims scored 0.25 or less.
    */
-  decision: { enabled: boolean; gate: number };
+  decision: { enabled: boolean; gate: number; accept: number };
   static: { enabled: boolean; disableRules: string[] };
   context: { enabled: boolean; maxTokens: number };
 }
@@ -178,7 +186,7 @@ export function defaultConfig(): Config {
       maxCandidates: 15,
       maxWaitSeconds: 240,
     },
-    decision: { enabled: true, gate: 0 },
+    decision: { enabled: true, gate: 0.3, accept: 0.9 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12_000 },
   };
@@ -239,7 +247,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     return { ...preset };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured", "reasoning_effort", "timeout_seconds"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key: string, fallback: string | undefined): string | undefined => {
@@ -273,6 +281,8 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     maxInputTokens: num(o, "max_input_tokens", where, preset?.maxInputTokens ?? 16_000, 1_000, 2_000_000),
     maxOutputTokens: num(o, "max_output_tokens", where, preset?.maxOutputTokens ?? 2_000, 200, 100_000),
     structured: oneOf(o, "structured", where, preset?.structured ?? "json_object", ["json_schema", "json_object", "none"] as const),
+    reasoningEffort: o.reasoning_effort === undefined ? preset?.reasoningEffort : oneOf(o, "reasoning_effort", where, "medium", ["low", "medium", "high"] as const),
+    timeoutSeconds: num(o, "timeout_seconds", where, preset?.timeoutSeconds ?? 120, 5, 900),
   };
 }
 
@@ -332,9 +342,10 @@ export function parseConfig(text: string | undefined): Config {
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
 
   const dec = obj(root.decision, "decision");
-  unknownKeys(dec, ["enabled", "gate"], "decision");
+  unknownKeys(dec, ["enabled", "gate", "accept"], "decision");
   cfg.decision.enabled = bool(dec, "enabled", "decision", true);
   cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
+  cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
 
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
@@ -363,6 +374,8 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
     for (const p of Object.values(PROVIDER_PRESETS)) {
       if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
         const copy = { ...p };
+        const effort = env.MICRONIT_REASONING_EFFORT;
+        if (effort === "low" || effort === "medium" || effort === "high") copy.reasoningEffort = effort;
         const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
         if (model) {
           copy.model = model;

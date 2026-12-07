@@ -235,7 +235,13 @@ function record(name: string, golden: number, findings: CaseResult["findings"], 
   return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()] };
 }
 
+const partial: CaseResult[] = [];
+
 function progress(r: CaseResult): void {
+  // Keep what has been measured even if the run is interrupted or the quota runs out.
+  partial.push(r);
+  mkdirSync(join(HERE, "results"), { recursive: true });
+  writeFileSync(join(HERE, "results", `${args.label ?? args.suite}.partial.json`), JSON.stringify(partial, null, 1));
   const fp = r.findings.filter((f) => !f.matched).length;
   console.error(`  ${r.name.padEnd(46)} caught ${r.caught}/${r.golden}  fp ${fp}  ${r.seconds.toFixed(0)}s  ${(r.inputTokens + r.outputTokens).toLocaleString("en-US")} tok${r.incomplete ? "  PARTIAL" : ""}`);
 }

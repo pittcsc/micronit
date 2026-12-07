@@ -190,7 +190,7 @@ export class ContextRetriever {
           const text = row.slice(b + 1);
           if (text.length > 400) continue;
           const name = defName(text);
-          if (!name || name.length < 3 || KEYWORDS.has(name)) continue;
+          if (!name || name.length < 2) continue;
           const path = row.slice(this.headRef.length + 1, a);
           if (/(?:^|\/)(?:node_modules|vendor|dist|build|third_party)\/|\.min\./.test(path)) continue;
           const list = defs.get(name);
@@ -271,10 +271,25 @@ export class ContextRetriever {
         wanted.set(name, (wanted.get(name) ?? 0) + (isCall ? 2 : 1));
       }
     }
+    // `users.get(...)`: a common method name is only worth resolving when its
+    // qualifier names the file that defines it.
+    const qualified = new Map<string, string>();
+    for (const { text } of added) {
+      if (text.length > 400) continue;
+      for (const m of text.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\(/g)) qualified.set(m[2]!, m[1]!.toLowerCase());
+    }
     const importsText = lines.slice(0, 80).join("\n");
     const dir = file.path.slice(0, file.path.lastIndexOf("/") + 1);
     const changedPaths = new Set(allFiles.map((f) => f.path));
     const defTasks: { def: Def; score: number }[] = [];
+    for (const [name, qualifier] of qualified) {
+      if (wanted.has(name)) continue;
+      const def = defs.get(name)?.find((d) => {
+        const base = d.path.slice(d.path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "").toLowerCase();
+        return base === qualifier || base === `${qualifier}s` || `${base}s` === qualifier;
+      });
+      if (def && !(def.path === file.path && shown.has(def.line))) defTasks.push({ def, score: 80 });
+    }
     for (const [name, weight] of wanted) {
       const cands = defs.get(name);
       if (!cands) continue;

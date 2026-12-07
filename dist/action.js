@@ -7649,7 +7649,6 @@ var BudgetExceeded = class extends Error {
 };
 var NoProviderAvailable = class extends Error {
 };
-var REQUEST_TIMEOUT_MS = 12e4;
 var Router = class {
   usage = { inputTokens: 0, outputTokens: 0, calls: 0 };
   perProvider = /* @__PURE__ */ new Map();
@@ -7784,15 +7783,17 @@ var Router = class {
       const s = this.states[ready];
       s.window.push({ at: this.now(), tokens: promptTokens });
       this.usage.calls++;
+      const sentAt = this.now();
       try {
         const res = await this.send(s, req);
+        this.log(`${req.stage} via ${s.cfg.name}: ${((this.now() - sentAt) / 1e3).toFixed(1)}s, ${res.inputTokens || promptTokens} in / ${res.outputTokens} out`);
         s.failures = 0;
         this.record(s.cfg.name, res.inputTokens || promptTokens, res.outputTokens);
         return res;
       } catch (e) {
         const err = e;
         lastError = `${s.cfg.name}: ${err.message}`;
-        this.log(`provider ${s.cfg.name} failed: ${err.message}`);
+        this.log(`provider ${s.cfg.name} failed after ${((this.now() - sentAt) / 1e3).toFixed(1)}s: ${err.message.split("\n")[0].slice(0, 160)}`);
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
         if (err.kind === "truncated" && !req.retriedTruncation) {
           s.failures = 0;
@@ -7825,6 +7826,7 @@ var Router = class {
       temperature: 0.1,
       max_tokens: req.retriedTruncation ? req.maxOutputTokens ?? cfg.maxOutputTokens : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
     };
+    if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
@@ -7836,7 +7838,7 @@ var Router = class {
         method: "POST",
         headers,
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        signal: AbortSignal.timeout((cfg.timeoutSeconds ?? 120) * 1e3),
         // A redirect could carry the key to another host.
         redirect: "error"
       });
@@ -8061,7 +8063,7 @@ function defaultConfig() {
       maxCandidates: 15,
       maxWaitSeconds: 240
     },
-    decision: { enabled: true, gate: 0 },
+    decision: { enabled: true, gate: 0.3, accept: 0.9 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12e3 }
   };
@@ -8113,7 +8115,7 @@ function parseProvider(raw, i) {
     return { ...preset2 };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured", "reasoning_effort", "timeout_seconds"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key, fallback) => {
@@ -8145,7 +8147,9 @@ function parseProvider(raw, i) {
     tpm: num(o, "tpm", where, preset?.tpm ?? 3e4, 1e3, 1e9),
     maxInputTokens: num(o, "max_input_tokens", where, preset?.maxInputTokens ?? 16e3, 1e3, 2e6),
     maxOutputTokens: num(o, "max_output_tokens", where, preset?.maxOutputTokens ?? 2e3, 200, 1e5),
-    structured: oneOf(o, "structured", where, preset?.structured ?? "json_object", ["json_schema", "json_object", "none"])
+    structured: oneOf(o, "structured", where, preset?.structured ?? "json_object", ["json_schema", "json_object", "none"]),
+    reasoningEffort: o.reasoning_effort === void 0 ? preset?.reasoningEffort : oneOf(o, "reasoning_effort", where, "medium", ["low", "medium", "high"]),
+    timeoutSeconds: num(o, "timeout_seconds", where, preset?.timeoutSeconds ?? 120, 5, 900)
   };
 }
 function parseConfig(text) {
@@ -8197,9 +8201,10 @@ function parseConfig(text) {
   L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
   const dec = obj(root.decision, "decision");
-  unknownKeys(dec, ["enabled", "gate"], "decision");
+  unknownKeys(dec, ["enabled", "gate", "accept"], "decision");
   cfg.decision.enabled = bool(dec, "enabled", "decision", true);
   cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
+  cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
   cfg.static.enabled = bool(st, "enabled", "static", true);
@@ -8218,6 +8223,8 @@ function resolveProviders(cfg, env) {
     for (const p of Object.values(PROVIDER_PRESETS)) {
       if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
         const copy = { ...p };
+        const effort = env.MICRONIT_REASONING_EFFORT;
+        if (effort === "low" || effort === "medium" || effort === "high") copy.reasoningEffort = effort;
         const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
         if (model) {
           copy.model = model;
@@ -8574,7 +8581,7 @@ var ContextRetriever = class {
           const text = row.slice(b + 1);
           if (text.length > 400) continue;
           const name = defName(text);
-          if (!name || name.length < 3 || KEYWORDS.has(name)) continue;
+          if (!name || name.length < 2) continue;
           const path = row.slice(this.headRef.length + 1, a);
           if (/(?:^|\/)(?:node_modules|vendor|dist|build|third_party)\/|\.min\./.test(path)) continue;
           const list = defs.get(name);
@@ -8645,10 +8652,23 @@ var ContextRetriever = class {
         wanted.set(name, (wanted.get(name) ?? 0) + (isCall ? 2 : 1));
       }
     }
+    const qualified = /* @__PURE__ */ new Map();
+    for (const { text } of added) {
+      if (text.length > 400) continue;
+      for (const m of text.matchAll(/(?<![\w$.])([A-Za-z_$][\w$]*)\.([A-Za-z_$][\w$]*)\s*\(/g)) qualified.set(m[2], m[1].toLowerCase());
+    }
     const importsText = lines.slice(0, 80).join("\n");
     const dir = file.path.slice(0, file.path.lastIndexOf("/") + 1);
     const changedPaths = new Set(allFiles.map((f) => f.path));
     const defTasks = [];
+    for (const [name, qualifier] of qualified) {
+      if (wanted.has(name)) continue;
+      const def = defs.get(name)?.find((d) => {
+        const base = d.path.slice(d.path.lastIndexOf("/") + 1).replace(/\.[^.]+$/, "").toLowerCase();
+        return base === qualifier || base === `${qualifier}s` || `${base}s` === qualifier;
+      });
+      if (def && !(def.path === file.path && shown.has(def.line))) defTasks.push({ def, score: 80 });
+    }
     for (const [name, weight] of wanted) {
       const cands = defs.get(name);
       if (!cands) continue;
@@ -9455,6 +9475,22 @@ function dedupe(findings) {
   for (const f of sorted) if (!out.some((o) => overlaps(o, f) && (o.category === f.category || o.line === f.line))) out.push(f);
   return out;
 }
+var SCREEN_QUESTION = "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.";
+function screenInput(f, fileDiff, code, context) {
+  return `Claim by a code reviewer about a pull request:
+File: ${safePath(f.file)} lines ${f.startLine}-${f.line}
+${f.title}
+${f.body}
+
+Diff of the file:
+${clip(fileDiff, 6e3).text}
+
+Current code around the claim:
+${clip(code, 6e3).text}${context ? `
+
+Related definitions:
+${clip(context, 3e3).text}` : ""}`;
+}
 function parseLookups(text) {
   const j = extractJson(text);
   if (!j || typeof j !== "object" || j.verdict !== void 0 || !Array.isArray(j.need)) return [];
@@ -9508,7 +9544,7 @@ async function review(input2) {
   const fence = new Fence();
   const retriever = new ContextRetriever(input2.repo, input2.headRef);
   const byPath = new Map(input2.files.map((f) => [f.path, f]));
-  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
   let targets = input2.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input2.focus) targets = targets.filter((f) => input2.focus.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
@@ -9604,10 +9640,17 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
   const confirmed = [];
   const rejected = [];
   if (input2.skipVerify) confirmed.push(...pending.map((f) => ({ ...f, confidence: 1 })));
+  const decisionOnly = (f, screen) => {
+    if (screen !== void 0 && screen >= cfg.decision.accept) {
+      confirmed.push({ ...f, confidence: screen, screen });
+      stats.verified++;
+      stats.decisionOnly++;
+    } else stats.unverified++;
+  };
+  let generativeDown;
   await pool2(input2.skipVerify ? [] : pending, 2, async (f) => {
-    if (stats.incomplete || router.maxInputTokens === 0) return;
     const file = byPath.get(f.file);
-    const budget = Math.max(1500, router.maxInputTokens - SYSTEM_OVERHEAD_TOKENS - 600);
+    const budget = Math.max(1500, (router.maxInputTokens || 8e3) - SYSTEM_OVERHEAD_TOKENS - 600);
     const win = await retriever.window(f.file, f.line, 60, 40);
     if (!win) return;
     const fileDiff = clip(redactSecrets(renderFileDiff(file)), Math.floor(budget * 0.4)).text;
@@ -9619,27 +9662,16 @@ ${f.body}`);
       const snips = await retriever.lookup(names, f.file, Math.floor(budget * 0.2), input2.files).catch(() => []);
       context = redactSecrets(renderSnippets(snips.filter((s) => !(s.path === f.file && s.startLine >= win.start && s.endLine <= win.end))));
     }
+    const screen = await router.decide(screenInput(f, fileDiff, code, context), SCREEN_QUESTION);
     try {
-      const screen = await router.decide(
-        `Claim by a code reviewer about a pull request:
-File: ${safePath(f.file)} lines ${f.startLine}-${f.line}
-${f.title}
-${f.body}
-
-Diff of the file:
-${clip(fileDiff, 6e3).text}
-
-Current code around the claim:
-${clip(code, 6e3).text}${context ? `
-
-Related definitions:
-${clip(context, 3e3).text}` : ""}`,
-        "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference."
-      );
       if (screen !== void 0 && screen < cfg.decision.gate) {
         rejected.push({ finding: f, verdict: "screened", confidence: screen, reasoning: "decision model pre-screen", screen });
         stats.rejected++;
         stats.screened++;
+        return;
+      }
+      if (generativeDown || router.maxInputTokens === 0) {
+        decisionOnly(f, screen);
         return;
       }
       const messages = verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context, lookups: cfg.maxLookupRounds });
@@ -9679,9 +9711,14 @@ ${clip(context, 3e3).text}` : ""}`,
         stats.rejected++;
       }
     } catch (e) {
-      if (!stop(e)) throw e;
+      if (!(e instanceof BudgetExceeded || e instanceof NoProviderAvailable)) throw e;
+      generativeDown ??= e.message;
+      decisionOnly(f, screen);
     }
   });
+  if (generativeDown ?? (pending.length > 0 && router.maxInputTokens === 0 ? "no generative model is available" : void 0)) {
+    stats.incomplete ??= `${generativeDown ?? "no generative model is available"}; ${stats.decisionOnly} finding(s) were checked by the decision model alone and ${stats.unverified} candidate(s) could not be checked`;
+  }
   const findings = dedupe([...stat.direct, ...confirmed]).filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity)).sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
   return { findings, rejected, stats };
 }
