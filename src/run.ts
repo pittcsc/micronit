@@ -7,7 +7,7 @@ import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { GitHubError, type GitHub, type ReviewComment } from "./github.ts";
 import { BudgetExceeded, NoProviderAvailable, Router } from "./llm.ts";
-import { formatAnnotations, formatComment, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
+import { addressedReply, formatAnnotations, formatComment, isAddressed, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
 import { isFixed, review } from "./review.ts";
 import { hintsFromSarif } from "./static.ts";
 import type { Finding } from "./types.ts";
@@ -161,6 +161,13 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
 
     const threads = ownThreads(await gh.listThreads(pr.number), self);
+    // Threads closed by reply on an earlier run count as resolved. Try the real
+    // resolve again each time, so granting the permission later tidies them up.
+    for (const t of threads) {
+      if (t.isResolved || !isAddressed(t, self)) continue;
+      t.isResolved = true;
+      await gh.resolveThread(t.id).catch(() => {});
+    }
 
     // Earlier findings: resolve the ones the new commits fixed.
     let resolved = 0;
@@ -185,15 +192,14 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
         if (!fixed) continue;
         try {
           await gh.resolveThread(t.id);
-          t.isResolved = true;
-          resolved++;
         } catch (e) {
-          // Resolving needs more permission than commenting on some setups; say so in the thread instead.
-          log(`could not resolve thread (${(e as Error).message}); replying instead`);
-          await gh.replyToComment(pr.number, t.commentId, `Addressed as of \`${pr.headSha.slice(0, 7)}\`.`).catch(() => {});
-          t.isResolved = true;
-          resolved++;
+          // The workflow token can only resolve threads with `contents: write`.
+          // Without it, close the thread with a marked reply, once.
+          log(`could not resolve thread (${(e as Error).message.slice(0, 80)}); replying instead`);
+          await gh.replyToComment(pr.number, t.commentId, addressedReply(pr.headSha)).catch(() => {});
         }
+        t.isResolved = true;
+        resolved++;
       }
     }
 

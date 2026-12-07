@@ -76,6 +76,17 @@ export function formatComment(f: Finding, files: Map<string, DiffFile>): ReviewC
   return c;
 }
 
+const ADDRESSED_MARK = "<!-- vigil:addressed v1 -->";
+
+export function addressedReply(sha: string): string {
+  return `Addressed as of \`${sha.slice(0, 7)}\`.\n\n${ADDRESSED_MARK}`;
+}
+
+/** True when this reviewer already closed the thread by reply (it lacked permission to resolve it). */
+export function isAddressed(t: ReviewThread, self: string): boolean {
+  return t.lastAuthor === self && t.lastBody.includes(ADDRESSED_MARK);
+}
+
 export function findingMark(body: string): string | undefined {
   return FINDING_MARK.exec(body)?.[1];
 }

@@ -7466,14 +7466,15 @@ var GitHub = class {
     let cursor = null;
     for (let page = 0; page < 10; page++) {
       const r = await this.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}} latest:comments(last:1){nodes{body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor }
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
+        const last = t.latest.nodes[0];
+        out.push({ lastAuthor: restLogin(last?.author ?? first.author), lastBody: last?.body ?? first.body, id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;
@@ -8266,6 +8267,15 @@ ${fence}`);
     c.start_side = "RIGHT";
   }
   return c;
+}
+var ADDRESSED_MARK = "<!-- vigil:addressed v1 -->";
+function addressedReply(sha) {
+  return `Addressed as of \`${sha.slice(0, 7)}\`.
+
+${ADDRESSED_MARK}`;
+}
+function isAddressed(t, self) {
+  return t.lastAuthor === self && t.lastBody.includes(ADDRESSED_MARK);
 }
 function findingMark(body) {
   return FINDING_MARK.exec(body)?.[1];
@@ -9570,6 +9580,12 @@ async function runOnPullRequest(o) {
     else if (providers.length === 0)
       result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
     const threads = ownThreads(await gh.listThreads(pr.number), self);
+    for (const t of threads) {
+      if (t.isResolved || !isAddressed(t, self)) continue;
+      t.isResolved = true;
+      await gh.resolveThread(t.id).catch(() => {
+      });
+    }
     let resolved = 0;
     if (cfg.resolveOutdated && prev) {
       const open = threads.filter((t) => !t.isResolved);
@@ -9592,15 +9608,13 @@ async function runOnPullRequest(o) {
         if (!fixed) continue;
         try {
           await gh.resolveThread(t.id);
-          t.isResolved = true;
-          resolved++;
         } catch (e) {
-          log(`could not resolve thread (${e.message}); replying instead`);
-          await gh.replyToComment(pr.number, t.commentId, `Addressed as of \`${pr.headSha.slice(0, 7)}\`.`).catch(() => {
+          log(`could not resolve thread (${e.message.slice(0, 80)}); replying instead`);
+          await gh.replyToComment(pr.number, t.commentId, addressedReply(pr.headSha)).catch(() => {
           });
-          t.isResolved = true;
-          resolved++;
         }
+        t.isResolved = true;
+        resolved++;
       }
     }
     const fresh = withoutDuplicates(result.findings, threads, byPath);

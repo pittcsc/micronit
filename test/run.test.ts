@@ -12,18 +12,18 @@ import { git, makeRepo } from "./helpers.ts";
 const BOT = "github-actions[bot]";
 
 /** In-memory GitHub plus a chat endpoint, behind one fetch. */
-function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; llm: (system: string, user: string) => string }) {
+function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; noResolve?: boolean; llm: (system: string, user: string) => string }) {
   const state = {
     head: opts.head,
     issueComments: [] as { id: number; body: string; user: { login: string } }[],
-    threads: [] as { id: string; isResolved: boolean; isOutdated: boolean; path: string; line: number | null; originalLine: number; comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } }[] } }[],
+    threads: [] as { id: string; isResolved: boolean; isOutdated: boolean; path: string; line: number | null; originalLine: number; comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } }[] }; latest: { nodes: { body: string; author: { login: string; __typename: string } }[] } }[],
     reviews: 0,
     llmCalls: 0,
     replies: [] as string[],
   };
   let ids = 100;
   const addThread = (c: { path: string; line: number; body: string }, login = BOT) =>
-    state.threads.push({ id: `T${++ids}`, isResolved: false, isOutdated: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [{ databaseId: ids, body: c.body, author: { login: login.replace("[bot]", ""), __typename: login.endsWith("[bot]") ? "Bot" : "User" } }] } });
+    state.threads.push({ id: `T${++ids}`, isResolved: false, isOutdated: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [{ databaseId: ids, body: c.body, author: { login: login.replace("[bot]", ""), __typename: login.endsWith("[bot]") ? "Bot" : "User" } }] }, latest: { nodes: [] as { body: string; author: { login: string; __typename: string } }[] } });
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
   const f = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
@@ -36,6 +36,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
     }
     if (url.endsWith("/graphql")) {
       if (body.query.includes("viewer")) return json({ data: { viewer: { login: BOT } } });
+      if (body.query.includes("resolveReviewThread") && opts.noResolve) return json({ errors: [{ message: "Resource not accessible by integration" }] });
       if (body.query.includes("resolveReviewThread")) {
         state.threads.find((t) => t.id === body.variables.id)!.isResolved = true;
         return json({ data: { resolveReviewThread: { thread: { id: body.variables.id } } } });
@@ -67,6 +68,8 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       return json({});
     }
     if (/\/pulls\/7\/comments\/\d+\/replies/.test(path)) {
+      const id = Number(path.split("/").at(-2));
+      state.threads.find((t) => t.comments.nodes[0]!.databaseId === id)!.latest.nodes = [{ body: body.body, author: { login: "github-actions", __typename: "Bot" } }];
       state.replies.push(body.body);
       return json({});
     }
@@ -219,4 +222,25 @@ test("with a read-only token (fork PR), findings become annotations and nothing 
   assert.match(w.emitted.annotations[0]!, /^::warning file=src\/a\.test\.js,line=1,/);
   assert.match(w.emitted.summary, /Vigil review/);
   assert.ok(!w.emitted.summary.includes("<!--"));
+});
+
+test("without permission to resolve, the thread is closed by one reply and never replied to again", async () => {
+  const { dir, shas } = makeRepo([BASE, V1, V2]);
+  const first = world({ dir, base: shas[0]!, head: shas[1]!, llm: llm(false) });
+  await first.run();
+  const w = world({ dir, base: shas[0]!, head: shas[2]!, noResolve: true, llm: llm(true) });
+  w.state.threads = first.state.threads;
+  w.state.issueComments = first.state.issueComments;
+  w.state.threads[0]!.isOutdated = true;
+  assert.equal((await w.run()).resolved, 1);
+  assert.equal(w.state.replies.length, 1);
+  assert.equal(w.state.threads[0]!.isResolved, false);
+
+  git(dir, "commit", "-q", "--allow-empty", "-m", "later push");
+  w.state.head = git(dir, "rev-parse", "HEAD").trim();
+  const out = await w.run();
+  assert.equal(out.resolved, 0);
+  assert.equal(w.state.replies.length, 1);
+  assert.match(w.state.issueComments[0]!.body, /No findings|No new findings at/);
+  assert.ok(!/still open/.test(w.state.issueComments[0]!.body));
 });

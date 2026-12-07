@@ -20,6 +20,9 @@ export interface ReviewThread {
   author: string;
   body: string;
   commentId: number;
+  /** Most recent comment in the thread. */
+  lastAuthor: string;
+  lastBody: string;
 }
 
 export interface ReviewComment {
@@ -175,20 +178,22 @@ export class GitHub {
                 line: number | null;
                 originalLine: number | null;
                 comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } | null }[] };
+                latest: { nodes: { body: string; author: { login: string; __typename: string } | null }[] };
               }[];
             };
           };
         };
       };
       const r: Page = await this.graphql<Page>(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}} latest:comments(last:1){nodes{body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor },
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
+        const last = t.latest.nodes[0];
+        out.push({ lastAuthor: restLogin(last?.author ?? first.author), lastBody: last?.body ?? first.body, id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;
