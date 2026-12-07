@@ -7741,6 +7741,11 @@ var Router = class {
         lastError = `${s.cfg.name}: ${err.message}`;
         this.log(`provider ${s.cfg.name} failed: ${err.message}`);
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "truncated" && !req.retriedTruncation) {
+          s.failures = 0;
+          req = { ...req, retriedTruncation: true, maxOutputTokens: Math.min((req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2, s.cfg.maxOutputTokens * 2) };
+          continue;
+        }
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
         else if (++s.failures >= 2) s.dead = true;
@@ -7764,7 +7769,7 @@ var Router = class {
       model,
       messages: req.messages,
       temperature: 0.1,
-      max_tokens: Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
+      max_tokens: req.retriedTruncation ? req.maxOutputTokens ?? cfg.maxOutputTokens : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
     };
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
@@ -7799,7 +7804,10 @@ var Router = class {
       throw new ProviderError("transient", "response was not JSON");
     }
     const content = json.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.trim()) throw new ProviderError("transient", "empty completion");
+    if (typeof content !== "string" || !content.trim()) {
+      const cutOff = json.choices?.[0]?.finish_reason === "length";
+      throw new ProviderError(cutOff ? "truncated" : "transient", cutOff ? "reply cut off before any answer (output limit reached while reasoning)" : "empty completion");
+    }
     return {
       text: content,
       provider: cfg.name,
@@ -7905,8 +7913,8 @@ var PROVIDER_PRESETS = {
     apiKeyEnv: "CEREBRAS_API_KEY",
     rpm: 5,
     tpm: 28e3,
-    maxInputTokens: 24e3,
-    maxOutputTokens: 4e3,
+    maxInputTokens: 22e3,
+    maxOutputTokens: 6e3,
     structured: "json_object"
   },
   groq: {
@@ -7916,8 +7924,8 @@ var PROVIDER_PRESETS = {
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7500,
-    maxInputTokens: 6e3,
-    maxOutputTokens: 2e3,
+    maxInputTokens: 4500,
+    maxOutputTokens: 3e3,
     structured: "json_object"
   },
   openrouter: {
@@ -7939,7 +7947,7 @@ var PROVIDER_PRESETS = {
     rpm: 600,
     tpm: 1e7,
     maxInputTokens: 6e3,
-    maxOutputTokens: 1500,
+    maxOutputTokens: 4e3,
     structured: "json_object"
   }
 };
@@ -9437,7 +9445,7 @@ ${f.body}`);
         messages: verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context }),
         schema: VERIFY_SCHEMA,
         stage: "verify",
-        maxOutputTokens: 700
+        maxOutputTokens: 2500
       });
       const v = parseVerdict(res.text);
       if (!v) {
@@ -9478,7 +9486,7 @@ async function isFixed(router, repo, headRef, claim, path, line) {
     messages: recheckMessages({ fence, claim: redactSecrets(claim), path, window: clip(redactSecrets(win.text), Math.floor(budget * 0.7)).text }),
     schema: VERIFY_SCHEMA,
     stage: "verify",
-    maxOutputTokens: 400
+    maxOutputTokens: 1500
   });
   const v = parseVerdict(res.text);
   return v?.verdict === "rejected" && v.confidence >= 0.7;

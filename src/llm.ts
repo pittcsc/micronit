@@ -11,6 +11,8 @@ export interface ChatRequest {
   schema?: { name: string; schema: object };
   stage: "detect" | "verify";
   maxOutputTokens?: number;
+  /** Set by the router after it has retried a cut-off reply once. */
+  retriedTruncation?: boolean;
 }
 
 export interface ChatResponse {
@@ -164,6 +166,13 @@ export class Router {
         this.log(`provider ${s.cfg.name} failed: ${err.message}`);
         // The request was sent, so count its prompt against the budget even though it failed.
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "truncated" && !req.retriedTruncation) {
+          // A reasoning model spent its whole allowance thinking. One retry with
+          // double the room; this is not a provider fault, so it is not counted as one.
+          s.failures = 0;
+          req = { ...req, retriedTruncation: true, maxOutputTokens: Math.min((req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2, s.cfg.maxOutputTokens * 2) };
+          continue;
+        }
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
         else if (++s.failures >= 2) s.dead = true;
@@ -189,7 +198,7 @@ export class Router {
       model,
       messages: req.messages,
       temperature: 0.1,
-      max_tokens: Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens),
+      max_tokens: req.retriedTruncation ? (req.maxOutputTokens ?? cfg.maxOutputTokens) : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens),
     };
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
@@ -232,7 +241,10 @@ export class Router {
       throw new ProviderError("transient", "response was not JSON");
     }
     const content = json.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.trim()) throw new ProviderError("transient", "empty completion");
+    if (typeof content !== "string" || !content.trim()) {
+      const cutOff = json.choices?.[0]?.finish_reason === "length";
+      throw new ProviderError(cutOff ? "truncated" : "transient", cutOff ? "reply cut off before any answer (output limit reached while reasoning)" : "empty completion");
+    }
     return {
       text: content,
       provider: cfg.name,
@@ -244,10 +256,10 @@ export class Router {
 }
 
 class ProviderError extends Error {
-  readonly kind: "rate" | "auth" | "transient" | "fatal";
+  readonly kind: "rate" | "auth" | "transient" | "fatal" | "truncated";
   readonly retryAfterMs?: number;
 
-  constructor(kind: "rate" | "auth" | "transient" | "fatal", message: string, retryAfterMs?: number) {
+  constructor(kind: "rate" | "auth" | "transient" | "fatal" | "truncated", message: string, retryAfterMs?: number) {
     super(message);
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;

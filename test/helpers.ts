@@ -34,19 +34,19 @@ export function provider(over: Partial<ProviderConfig> = {}): ProviderConfig {
 
 export interface FakeCall {
   url: string;
-  body: { model: string; messages: { role: string; content: string }[]; response_format?: unknown };
+  body: { model: string; max_tokens: number; messages: { role: string; content: string }[]; response_format?: unknown };
   auth: string | null;
 }
 
 /** A fetch that answers chat completions from a handler and records every call. */
-export function fakeFetch(handler: (call: FakeCall, n: number) => { status?: number; content?: string; headers?: Record<string, string> }): { fetch: typeof fetch; calls: FakeCall[] } {
+export function fakeFetch(handler: (call: FakeCall, n: number) => { status?: number; content?: string; headers?: Record<string, string>; finish?: string }): { fetch: typeof fetch; calls: FakeCall[] } {
   const calls: FakeCall[] = [];
   const f = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const call: FakeCall = { url: String(url), body: JSON.parse(String(init?.body)), auth: new Headers(init?.headers).get("authorization") };
     calls.push(call);
     const r = handler(call, calls.length);
     const status = r.status ?? 200;
-    const payload = status === 200 ? { choices: [{ message: { content: r.content ?? "" } }], usage: { prompt_tokens: 100, completion_tokens: 20 } } : { error: "x" };
+    const payload = status === 200 ? { choices: [{ message: { content: r.content ?? "" }, finish_reason: r.finish ?? "stop" }], usage: { prompt_tokens: 100, completion_tokens: 20 } } : { error: "x" };
     return new Response(JSON.stringify(payload), { status, headers: r.headers });
   };
   return { fetch: f as typeof fetch, calls };

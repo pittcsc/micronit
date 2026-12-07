@@ -120,3 +120,16 @@ test("extractJson copes with fences, prose and thinking blocks", () => {
   assert.deepEqual(extractJson('<think>{"no":1}</think>{"a":2}'), { a: 2 });
   assert.equal(extractJson("no json here"), undefined);
 });
+
+test("a reply cut off while reasoning is retried once with double the output room", async () => {
+  const f = fakeFetch((_c, n) => (n === 1 ? { content: "", finish: "length" } : { content: "ok" }));
+  const r = new Router([provider({ maxOutputTokens: 1_000 })], budget, env, { fetch: f.fetch });
+  assert.equal((await r.chat({ ...req, maxOutputTokens: 600 })).text, "ok");
+  assert.deepEqual(f.calls.map((c) => c.body.max_tokens), [600, 1_200]);
+
+  // Cut off again: the provider is now treated as failing rather than retried forever.
+  const g = fakeFetch(() => ({ content: "", finish: "length" }));
+  const r2 = new Router([provider()], budget, env, { fetch: g.fetch, now: () => 0, sleep: async () => {} });
+  await assert.rejects(r2.chat(req));
+  assert.ok(g.calls.length <= 4);
+});

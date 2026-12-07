@@ -368,7 +368,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         messages: verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context }),
         schema: VERIFY_SCHEMA,
         stage: "verify",
-        maxOutputTokens: 700,
+        maxOutputTokens: 2_500,
       });
       const v = parseVerdict(res.text);
       if (!v) {
@@ -424,7 +424,7 @@ export async function isFixed(
     messages: recheckMessages({ fence, claim: redactSecrets(claim), path, window: clip(redactSecrets(win.text), Math.floor(budget * 0.7)).text }),
     schema: VERIFY_SCHEMA,
     stage: "verify",
-    maxOutputTokens: 400,
+    maxOutputTokens: 1_500,
   });
   const v = parseVerdict(res.text);
   return v?.verdict === "rejected" && v.confidence >= 0.7;

@@ -45,8 +45,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     apiKeyEnv: "CEREBRAS_API_KEY",
     rpm: 5,
     tpm: 28_000,
-    maxInputTokens: 24_000,
-    maxOutputTokens: 4_000,
+    maxInputTokens: 22_000,
+    maxOutputTokens: 6_000,
     structured: "json_object",
   },
   groq: {
@@ -56,8 +56,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7_500,
-    maxInputTokens: 6_000,
-    maxOutputTokens: 2_000,
+    maxInputTokens: 4_500,
+    maxOutputTokens: 3_000,
     structured: "json_object",
   },
   openrouter: {
@@ -79,7 +79,7 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     rpm: 600,
     tpm: 10_000_000,
     maxInputTokens: 6_000,
-    maxOutputTokens: 1_500,
+    maxOutputTokens: 4_000,
     structured: "json_object",
   },
 };
