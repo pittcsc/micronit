@@ -7376,6 +7376,10 @@ var GitHubError = class extends Error {
     this.status = status;
   }
 };
+function restLogin(author) {
+  if (!author) return "";
+  return author.__typename === "Bot" && !author.login.endsWith("[bot]") ? `${author.login}[bot]` : author.login;
+}
 var GitHub = class {
   token;
   api;
@@ -7462,14 +7466,14 @@ var GitHub = class {
     let cursor = null;
     for (let page = 0; page < 10; page++) {
       const r = await this.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor }
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: first.author?.login ?? "", body: first.body, commentId: first.databaseId });
+        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;

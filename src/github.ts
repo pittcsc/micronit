@@ -48,6 +48,15 @@ export class GitHubError extends Error {
 
 type FetchFn = typeof fetch;
 
+/**
+ * GraphQL reports an app's login without the "[bot]" suffix that REST (and
+ * `viewer`) use. Without this, the reviewer would not recognise its own threads.
+ */
+function restLogin(author: { login: string; __typename: string } | null | undefined): string {
+  if (!author) return "";
+  return author.__typename === "Bot" && !author.login.endsWith("[bot]") ? `${author.login}[bot]` : author.login;
+}
+
 /** Minimal GitHub client: only the calls the reviewer makes. */
 export class GitHub {
   private token: string;
@@ -165,21 +174,21 @@ export class GitHub {
                 path: string;
                 line: number | null;
                 originalLine: number | null;
-                comments: { nodes: { databaseId: number; body: string; author: { login: string } | null }[] };
+                comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } | null }[] };
               }[];
             };
           };
         };
       };
       const r: Page = await this.graphql<Page>(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor },
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: first.author?.login ?? "", body: first.body, commentId: first.databaseId });
+        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;

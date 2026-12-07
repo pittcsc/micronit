@@ -16,14 +16,14 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
   const state = {
     head: opts.head,
     issueComments: [] as { id: number; body: string; user: { login: string } }[],
-    threads: [] as { id: string; isResolved: boolean; isOutdated: boolean; path: string; line: number | null; originalLine: number; comments: { nodes: { databaseId: number; body: string; author: { login: string } }[] } }[],
+    threads: [] as { id: string; isResolved: boolean; isOutdated: boolean; path: string; line: number | null; originalLine: number; comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } }[] } }[],
     reviews: 0,
     llmCalls: 0,
     replies: [] as string[],
   };
   let ids = 100;
   const addThread = (c: { path: string; line: number; body: string }, login = BOT) =>
-    state.threads.push({ id: `T${++ids}`, isResolved: false, isOutdated: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [{ databaseId: ids, body: c.body, author: { login } }] } });
+    state.threads.push({ id: `T${++ids}`, isResolved: false, isOutdated: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [{ databaseId: ids, body: c.body, author: { login: login.replace("[bot]", ""), __typename: login.endsWith("[bot]") ? "Bot" : "User" } }] } });
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 
   const f = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
