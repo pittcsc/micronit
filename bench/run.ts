@@ -39,6 +39,8 @@ const { values: args } = parseArgs({
     gate: { type: "string" },
     "no-decision": { type: "boolean", default: false },
     "lookup-rounds": { type: "string" },
+    "chunk-tokens": { type: "string" },
+    passes: { type: "string" },
     prefetch: { type: "boolean", default: false },
   },
 });
@@ -71,6 +73,8 @@ function config(): Config {
   if (args.gate) cfg.decision.gate = Number(args.gate);
   if (args["no-decision"]) cfg.decision.enabled = false;
   if (args["lookup-rounds"]) cfg.maxLookupRounds = Number(args["lookup-rounds"]);
+  if (args["chunk-tokens"]) cfg.detectChunkTokens = Number(args["chunk-tokens"]);
+  if (args.passes) cfg.detectPasses = Number(args.passes);
   return cfg;
 }
 

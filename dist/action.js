@@ -7849,8 +7849,9 @@ var Router = class {
     if (res.status === 429) {
       const body2 = await res.text().catch(() => "");
       const wait = retryAfterMs(res.headers) ?? retryDelayFromBody(body2);
-      const daily = /per day|daily|PerDay/i.test(body2);
-      throw new ProviderError("rate", daily ? "daily quota exhausted (429)" : "rate limited (429)", daily ? Math.max(wait ?? 0, 36e5) : wait);
+      const daily = wait === void 0 ? /per day|daily|PerDay/i.test(body2) : wait > 3e5;
+      const quota = /"quotaId"\s*:\s*"([\w-]{1,80})"/.exec(body2)?.[1];
+      throw new ProviderError("rate", `${daily ? "daily quota exhausted" : "rate limited"} (429${quota ? ` ${quota}` : ""})`, daily ? Math.max(wait ?? 0, 36e5) : wait);
     }
     if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
     const text = await res.text();
@@ -8051,6 +8052,8 @@ function defaultConfig() {
     minConfidence: 0.7,
     maxComments: 8,
     maxLookupRounds: 2,
+    detectChunkTokens: 12e3,
+    detectPasses: 1,
     categories: [...CATEGORIES],
     suggestions: true,
     summary: true,
@@ -8177,11 +8180,13 @@ function parseConfig(text) {
   const extra = strList(paths, "ignore", "paths", []);
   cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
   const review2 = obj(root.review, "review");
-  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "detect_chunk_tokens", "detect_passes", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
   cfg.minSeverity = oneOf(review2, "min_severity", "review", cfg.minSeverity, SEVERITIES);
   cfg.minConfidence = num(review2, "min_confidence", "review", cfg.minConfidence, 0, 1);
   cfg.maxComments = num(review2, "max_comments", "review", cfg.maxComments, 0, 50);
   cfg.maxLookupRounds = num(review2, "max_lookup_rounds", "review", cfg.maxLookupRounds, 0, 5);
+  cfg.detectPasses = Math.round(num(review2, "detect_passes", "review", cfg.detectPasses, 1, 3));
+  cfg.detectChunkTokens = num(review2, "detect_chunk_tokens", "review", cfg.detectChunkTokens, 2e3, 5e5);
   const cats = strList(review2, "categories", "review", cfg.categories);
   for (const c of cats) if (!CATEGORIES.includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
   cfg.categories = cats;
@@ -9205,8 +9210,7 @@ Do NOT report:
 - issues in code this change does not add or modify, unless the change is what breaks it
 - speculation: if you cannot name the concrete input or sequence of events that makes it fail, it is not a finding
 - defensive checks for conditions the surrounding code already rules out
-
-Most changes have zero or one real defect. An empty list is a good answer. A wrong finding costs the reader more than a missed one.`;
+`;
 var DETECT_SCHEMA = {
   name: "review_candidates",
   schema: {
@@ -9254,6 +9258,11 @@ var VERIFY_SCHEMA = {
 function safePath(path) {
   return path.replace(/[^\w./@+\-\[\]() ]/g, "?").slice(0, 200);
 }
+var DETECT_LENSES = [
+  "",
+  "In this pass look only for behaviour defects: wrong conditions and operators, off-by-one, wrong variable, null/empty/zero and missing-key cases, wrong types or units, error paths that lose data or hide failures, and callers or callees (see the codebase context) whose contract this change breaks. Walk through each changed function line by line with concrete values.",
+  "In this pass look only for security and consistency defects: injection, missing or bypassable authorization, trust in client-supplied data, secrets, races and check-then-act sequences, missing locks or transactions, non-idempotent retries, partial writes, and state that can go out of step (cache, schema, config, API contract)."
+];
 function detectMessages(i) {
   const system = `You are a senior engineer reviewing a pull request. Your job is to find real defects in the change.
 
@@ -9274,7 +9283,11 @@ Rules for the fields:
 - quote must be copied character for character from a numbered line in the diff.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
-- At most 6 findings, most important first. If there are none, return {"findings":[]}.`;
+- At most 8 findings, most important first. If there are none, return {"findings":[]}.
+
+${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}
+
+` : ""}Read every changed function in full and trace what it does with realistic input. A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.`;
   const parts = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers; follow them)
 ${i.instructions.trim()}`);
@@ -9571,7 +9584,7 @@ async function review(input2) {
   const window = router.maxInputTokens;
   const candidates = [];
   if (window > 0 && targets.length > 0) {
-    const chunkBudget = Math.max(1500, window - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
+    const chunkBudget = Math.max(1500, Math.min(window, cfg.detectChunkTokens) - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
     const parts = [];
     for (const file of targets) {
       const rendered = clip(redactSecrets(renderFileDiff(file)), Math.floor(chunkBudget * 0.7));
@@ -9602,7 +9615,9 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
     }
     if (cur.length) chunks.push(cur);
     stats.chunks = chunks.length;
-    await pool2(chunks, 2, async (chunk, idx) => {
+    const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
+    const reviewed = /* @__PURE__ */ new Set();
+    await pool2(jobs, 3, async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
       const messages = detectMessages({
@@ -9613,7 +9628,8 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
         diff: chunk.map((p) => p.diff).join("\n\n"),
         context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
-        otherFiles: input2.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path))
+        otherFiles: input2.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
+        lens
       });
       try {
         const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
@@ -9625,13 +9641,14 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
           if (f === "ungrounded") stats.ungrounded++;
           else if (f && paths.has(f.file)) candidates.push(f);
         }
-        stats.filesReviewed += chunk.length;
-        log(`chunk ${idx + 1}/${chunks.length} (${res.provider}): ${list.length} raw candidates`);
+        for (const p of chunk) reviewed.add(p.file.path);
+        log(`chunk ${idx + 1}/${chunks.length} pass ${lens + 1} (${res.provider}): ${list.length} raw candidates`);
       } catch (e) {
         if (!stop(e)) throw e;
-        stats.filesSkipped.push(...chunk.map((p) => p.file.path));
       }
     });
+    stats.filesReviewed = reviewed.size;
+    stats.filesSkipped.push(...chunks.flat().map((p) => p.file.path).filter((p) => !reviewed.has(p)));
   } else if (targets.length > 0) {
     stats.incomplete = "no LLM provider is configured; only deterministic checks ran";
   }
@@ -9695,8 +9712,14 @@ ${f.body}`);
         messages.push({ role: "assistant", content: res.text.slice(0, 2e3) }, lookupResultMessage(fence, redactSecrets(results.join("\n\n")), cfg.maxLookupRounds - round - 1));
       }
       if (!v) {
-        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
-        stats.rejected++;
+        if (screen !== void 0 && screen >= cfg.decision.accept) {
+          confirmed.push({ ...f, confidence: screen, screen });
+          stats.verified++;
+          stats.decisionOnly++;
+        } else {
+          rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
+          stats.rejected++;
+        }
         return;
       }
       let { verdict, confidence } = v;

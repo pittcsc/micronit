@@ -292,7 +292,9 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const window = router.maxInputTokens;
   const candidates: Finding[] = [];
   if (window > 0 && targets.length > 0) {
-    const chunkBudget = Math.max(1_500, window - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
+    // A model that gets a whole large pull request in one request reports very few
+    // defects (measured: 18 candidates for 50 pull requests). Smaller requests find more.
+    const chunkBudget = Math.max(1_500, Math.min(window, cfg.detectChunkTokens) - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
     interface Part {
       file: DiffFile;
       diff: string;
@@ -331,7 +333,9 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     if (cur.length) chunks.push(cur);
     stats.chunks = chunks.length;
 
-    await pool(chunks, 2, async (chunk, idx) => {
+    const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
+    const reviewed = new Set<string>();
+    await pool(jobs, 3, async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
       const messages = detectMessages({
@@ -343,6 +347,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
+        lens,
       });
       try {
         const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
@@ -355,13 +360,14 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           if (f === "ungrounded") stats.ungrounded++;
           else if (f && paths.has(f.file)) candidates.push(f);
         }
-        stats.filesReviewed += chunk.length;
-        log(`chunk ${idx + 1}/${chunks.length} (${res.provider}): ${list.length} raw candidates`);
+        for (const p of chunk) reviewed.add(p.file.path);
+        log(`chunk ${idx + 1}/${chunks.length} pass ${lens + 1} (${res.provider}): ${list.length} raw candidates`);
       } catch (e) {
         if (!stop(e)) throw e;
-        stats.filesSkipped.push(...chunk.map((p) => p.file.path));
       }
     });
+    stats.filesReviewed = reviewed.size;
+    stats.filesSkipped.push(...chunks.flat().map((p) => p.file.path).filter((p) => !reviewed.has(p)));
   } else if (targets.length > 0) {
     stats.incomplete = "no LLM provider is configured; only deterministic checks ran";
   }
@@ -436,8 +442,15 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         messages.push({ role: "assistant", content: res.text.slice(0, 2_000) }, lookupResultMessage(fence, redactSecrets(results.join("\n\n")), cfg.maxLookupRounds - round - 1));
       }
       if (!v) {
-        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
-        stats.rejected++;
+        // No usable verdict. A very sure decision model is enough to keep the finding.
+        if (screen !== undefined && screen >= cfg.decision.accept) {
+          confirmed.push({ ...f, confidence: screen, screen });
+          stats.verified++;
+          stats.decisionOnly++;
+        } else {
+          rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
+          stats.rejected++;
+        }
         return;
       }
       let { verdict, confidence } = v;

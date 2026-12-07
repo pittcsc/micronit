@@ -301,8 +301,10 @@ export class Router {
       // Some providers put the wait and the exhausted quota in the body, not in a header.
       const body = await res.text().catch(() => "");
       const wait = retryAfterMs(res.headers) ?? retryDelayFromBody(body);
-      const daily = /per day|daily|PerDay/i.test(body);
-      throw new ProviderError("rate", daily ? "daily quota exhausted (429)" : "rate limited (429)", daily ? Math.max(wait ?? 0, 3_600_000) : wait);
+      // The stated wait decides. The words alone decide only when no wait is given.
+      const daily = wait === undefined ? /per day|daily|PerDay/i.test(body) : wait > 300_000;
+      const quota = /"quotaId"\s*:\s*"([\w-]{1,80})"/.exec(body)?.[1];
+      throw new ProviderError("rate", `${daily ? "daily quota exhausted" : "rate limited"} (429${quota ? ` ${quota}` : ""})`, daily ? Math.max(wait ?? 0, 3_600_000) : wait);
     }
     if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
     const text = await res.text();

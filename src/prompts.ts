@@ -56,8 +56,7 @@ Do NOT report:
 - issues in code this change does not add or modify, unless the change is what breaks it
 - speculation: if you cannot name the concrete input or sequence of events that makes it fail, it is not a finding
 - defensive checks for conditions the surrounding code already rules out
-
-Most changes have zero or one real defect. An empty list is a good answer. A wrong finding costs the reader more than a missed one.`;
+`;
 
 export const DETECT_SCHEMA = {
   name: "review_candidates",
@@ -121,7 +120,19 @@ export interface DetectInput {
   hints: Finding[];
   /** Other files in the PR that are not in this chunk. */
   otherFiles: string[];
+  /** Index into DETECT_LENSES: 0 is the general pass. */
+  lens?: number;
 }
+
+/**
+ * Extra detection passes each look for one family of defect. A model that is
+ * asked for everything at once reports the most obvious defect and stops.
+ */
+export const DETECT_LENSES = [
+  "",
+  "In this pass look only for behaviour defects: wrong conditions and operators, off-by-one, wrong variable, null/empty/zero and missing-key cases, wrong types or units, error paths that lose data or hide failures, and callers or callees (see the codebase context) whose contract this change breaks. Walk through each changed function line by line with concrete values.",
+  "In this pass look only for security and consistency defects: injection, missing or bypassable authorization, trust in client-supplied data, secrets, races and check-then-act sequences, missing locks or transactions, non-idempotent retries, partial writes, and state that can go out of step (cache, schema, config, API contract).",
+];
 
 export function detectMessages(i: DetectInput): ChatMessage[] {
   const system = `You are a senior engineer reviewing a pull request. Your job is to find real defects in the change.
@@ -143,7 +154,9 @@ Rules for the fields:
 - quote must be copied character for character from a numbered line in the diff.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
-- At most 6 findings, most important first. If there are none, return {"findings":[]}.`;
+- At most 8 findings, most important first. If there are none, return {"findings":[]}.
+
+${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}\n\n` : ""}Read every changed function in full and trace what it does with realistic input. A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.`;
 
   const parts: string[] = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers; follow them)\n${i.instructions.trim()}`);

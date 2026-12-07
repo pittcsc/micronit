@@ -19,6 +19,7 @@ review:
   min_confidence: 0.7      # verifier confidence needed to post
   max_comments: 8          # inline comments per run; the rest go in the summary
   max_lookup_rounds: 2     # rounds of extra code lookups the verifier may make per finding
+  detect_chunk_tokens: 12000 # a large pull request is split into requests of this size
   suggestions: true        # allow one-click suggested changes
   summary: true            # per-file change table in the summary comment
   diagram: true            # sequence diagram in the summary comment

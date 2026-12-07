@@ -6,9 +6,13 @@ Micronit reviews pull requests. It runs in GitHub Actions. It uses free model AP
 
 1. Micronit reads the diff of the pull request.
 2. It reads related code from the repository: the full functions that the diff changes, the definitions of the symbols that the diff uses, and the callers of the functions that the diff changes.
-3. A first model call lists possible defects.
-4. A second model call checks each possible defect against the current file. This call must quote the line that has the defect.
-5. Micronit posts the defects that pass the check as inline review comments.
+3. A first model call lists possible defects. A large pull request is divided into more than one call.
+4. A decision model gives each possible defect a probability. This model returns a number and no text, thus it is fast and uses few tokens. Micronit drops the possible defects that have a low probability.
+5. A second model call checks each remaining possible defect against the current file. This call must quote the line that has the defect. It can ask Micronit to search the repository or to show a different file before it decides.
+6. Micronit posts the defects that pass the check as inline review comments.
+7. Micronit posts one summary comment. The summary contains a table of the changed files and a sequence diagram of the primary flow.
+
+When a later commit corrects a defect, Micronit resolves the thread or adds a reply. It does not post the same defect again.
 
 Micronit reports these types of defect:
 
@@ -100,6 +104,16 @@ paths:
   ignore: ["docs/**"]
 ```
 
+Other settings in the `review` section:
+
+| Setting | Default | Function |
+|---|---|---|
+| `summary` | `true` | Adds the table of changed files to the summary comment. |
+| `diagram` | `true` | Adds the sequence diagram to the summary comment. |
+| `max_lookup_rounds` | 2 | The number of times the second model call can ask for more code. |
+| `detect_chunk_tokens` | 12,000 | The maximum size of one detection call. |
+| `detect_passes` | 1 | A value of 2 or 3 adds detection calls that each look for one type of defect. These calls use more of the daily quota. |
+
 Use `instructions` to give the rules of your codebase. Both model calls get this text.
 
 Micronit reads the file from the base branch. A pull request cannot change the rules for its own review.
@@ -110,7 +124,7 @@ An unknown key is an error. Thus, a spelling error does not go unseen.
 
 | Provider | Secret | Default model | Notes |
 |---|---|---|---|
-| Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | Google can use free-tier data to improve its products. Use a different provider for private code. |
+| Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | The free tier permits 20 requests each day for each strong model. Micronit then uses the subsequent model in its list: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. Google can use free-tier data to improve its products. Use a different provider for private code. |
 | Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | The free tier permits 5 requests each minute. |
 | Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits few tokens each minute. Micronit sends small parts of the diff. |
 | OpenRouter | `OPENROUTER_API_KEY` | `recursive/flint-v1.1:free` | The free tier permits 50 requests each day. |
@@ -120,6 +134,19 @@ An unknown key is an error. Thus, a spelling error does not go unseen.
 If you set more than one key, Micronit uses the providers in the sequence of the table. If a provider is rate limited or fails, Micronit uses the subsequent provider.
 
 Free-tier limits and model names change frequently. You can change each preset value in `.micronit.yml`. You can also set `MICRONIT_<PROVIDER>_MODEL` in the `env` of the job.
+
+To set your own list of models for one provider, use `fallback_models` in `.micronit.yml`.
+
+### Decision model
+
+With a Gemini key, Micronit uses the Gemini Decisions API (`gemini-decision-1`) for questions that have a yes or no answer:
+
+- Is this possible defect real? Micronit drops the possible defect if the probability is less than `decision.gate` (default 0.3).
+- Did the new commit correct this earlier finding?
+
+If no generative model is available, Micronit posts only the findings that have a probability of `decision.accept` (default 0.9) or more. The summary says that the full check did not occur.
+
+Without a Gemini key, Micronit does these steps with the usual model. Set `decision.enabled: false` to stop the use of the decision model.
 
 GitHub Models stopped operation in July 2026. No hosted model operates with only the workflow token. Thus, one key is necessary.
 
