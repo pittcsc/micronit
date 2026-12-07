@@ -1,0 +1,55 @@
+# Copy to .vigil.yml in the repository root. Every key is optional.
+# Vigil reads this file from the BASE branch, so a pull request cannot change
+# the rules it is reviewed under.
+
+# Plain-language guidance for this codebase. The most useful lines are the
+# invariants a newcomer would not know.
+instructions: |
+  - Every handler under api/ must call requireRole before touching the database.
+  - Money is integer cents. Flag floating-point arithmetic on amounts.
+  - Migrations must be backwards compatible with the previous release.
+
+paths:
+  ignore:
+    - "docs/**"
+    - "**/*.generated.ts"
+
+review:
+  min_severity: medium     # critical | high | medium | low
+  min_confidence: 0.7      # verifier confidence needed to post
+  max_comments: 8          # inline comments per run; the rest go in the summary
+  suggestions: true        # allow one-click suggested changes
+  resolve_outdated: true   # resolve earlier threads once the code is fixed
+  skip_drafts: true
+  skip_authors: ["dependabot[bot]", "renovate[bot]"]
+  # categories: [security, authorization, logic, concurrency, regression,
+  #              performance, edge-case, data-integrity, error-handling, secret]
+
+# Fallback chain. Omit to use every provider whose key is present.
+# providers:
+#   - gemini
+#   - groq
+#   - name: my-server          # any OpenAI-compatible endpoint
+#     base_url: https://llm.example.com/v1
+#     model: qwen3-coder
+#     api_key_env: VIGIL_LLM_API_KEY
+#     max_input_tokens: 32000
+#     rpm: 30
+#     tpm: 100000
+
+limits:
+  max_input_tokens_per_run: 400000
+  max_output_tokens_per_run: 40000
+  max_calls_per_run: 40
+  max_tokens_per_pr: 3000000   # across all runs on one pull request
+  max_files: 60
+  max_candidates: 15           # candidates sent to verification per run
+  max_wait_seconds: 240        # total time a run may wait on rate limits
+
+static:
+  enabled: true
+  disable_rules: []            # rule id ("injection/sql") or group ("injection")
+
+context:
+  enabled: true
+  max_tokens: 12000            # codebase context per file

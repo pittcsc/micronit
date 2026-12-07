@@ -9091,7 +9091,8 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
   pending = pending.slice(0, cfg.limits.maxCandidates);
   const confirmed = [];
   const rejected = [];
-  await pool2(pending, 2, async (f) => {
+  if (input.skipVerify) confirmed.push(...pending.map((f) => ({ ...f, confidence: 1 })));
+  await pool2(input.skipVerify ? [] : pending, 2, async (f) => {
     if (stats.incomplete || router.maxInputTokens === 0) return;
     const file = byPath.get(f.file);
     const budget = Math.max(1500, router.maxInputTokens - SYSTEM_OVERHEAD_TOKENS - 600);

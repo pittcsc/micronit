@@ -20,6 +20,8 @@ export interface ReviewInput {
   router: Router;
   /** Hints from external analyzers (SARIF). */
   extraHints?: Finding[];
+  /** Benchmark ablation only: publish candidates without the verification stage. */
+  skipVerify?: boolean;
   log?: (msg: string) => void;
 }
 
@@ -346,7 +348,8 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   // Stage 2: each candidate is checked on its own against the current code.
   const confirmed: Finding[] = [];
   const rejected: ReviewResult["rejected"] = [];
-  await pool(pending, 2, async (f) => {
+  if (input.skipVerify) confirmed.push(...pending.map((f) => ({ ...f, confidence: 1 })));
+  await pool(input.skipVerify ? [] : pending, 2, async (f) => {
     if (stats.incomplete || router.maxInputTokens === 0) return;
     const file = byPath.get(f.file)!;
     const budget = Math.max(1_500, router.maxInputTokens - SYSTEM_OVERHEAD_TOKENS - 600);

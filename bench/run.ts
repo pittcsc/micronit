@@ -1,0 +1,259 @@
+/**
+ * Benchmark runner.
+ *
+ *   node --experimental-strip-types bench/run.ts --suite local
+ *   node --experimental-strip-types bench/run.ts --suite martian --limit 10
+ *
+ * Options: --label <name>  --no-context  --no-verify  --only <substring>
+ *          --min-confidence <0..1>  --concurrency <n>
+ *
+ * Uses whichever provider keys are in the environment, exactly as the Action does.
+ */
+import { execFile } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs, promisify } from "node:util";
+import { defaultConfig, makeIgnore, resolveProviders, type Config } from "../src/config.ts";
+import { parseDiff } from "../src/diff.ts";
+import { Repo } from "../src/git.ts";
+import { Router, extractJson } from "../src/llm.ts";
+import { review } from "../src/review.ts";
+import type { Finding } from "../src/types.ts";
+import { makeRepo } from "../test/helpers.ts";
+import { CASES } from "./cases.ts";
+
+const exec = promisify(execFile);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const CACHE = join(HERE, ".cache");
+
+const { values: args } = parseArgs({
+  options: {
+    suite: { type: "string", default: "local" },
+    label: { type: "string" },
+    limit: { type: "string" },
+    only: { type: "string" },
+    "no-context": { type: "boolean", default: false },
+    "no-verify": { type: "boolean", default: false },
+    "min-confidence": { type: "string" },
+    concurrency: { type: "string", default: "1" },
+  },
+});
+
+interface CaseResult {
+  name: string;
+  golden: number;
+  findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; source: string; matched: boolean }[];
+  /** Golden issues that some finding matched. */
+  caught: number;
+  seconds: number;
+  inputTokens: number;
+  outputTokens: number;
+  calls: number;
+  candidates: number;
+  rejected: number;
+  ungrounded: number;
+  incomplete?: string;
+  providers: string[];
+}
+
+function config(): Config {
+  const cfg = defaultConfig();
+  cfg.maxComments = 50;
+  if (args["no-context"]) cfg.context.enabled = false;
+  if (args["min-confidence"]) cfg.minConfidence = Number(args["min-confidence"]);
+  return cfg;
+}
+
+function newRouter(cfg: Config): Router {
+  const providers = resolveProviders(cfg, process.env);
+  if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or VIGIL_OLLAMA=1)");
+  return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
+    log: (m) => process.env.VIGIL_BENCH_VERBOSE && console.error(`    ${m}`),
+  });
+}
+
+async function reviewOne(repo: Repo, base: string, head: string, title: string, description: string) {
+  const cfg = config();
+  const router = newRouter(cfg);
+  const ignored = makeIgnore(cfg.ignore);
+  const files = parseDiff(await repo.diff(base, head)).filter((f) => !ignored(f.path));
+  const started = Date.now();
+  const result = await review({ repo, headRef: head, files, title, description, config: cfg, router, skipVerify: args["no-verify"] });
+  return { result, router, files, seconds: (Date.now() - started) / 1000 };
+}
+
+// ---------------------------------------------------------------- local suite
+
+async function runLocal(): Promise<CaseResult[]> {
+  const out: CaseResult[] = [];
+  const cases = CASES.filter((c) => !args.only || c.name.includes(args.only));
+  for (const c of cases) {
+    const { dir, shas } = makeRepo([c.base, c.head]);
+    const { result, router, seconds } = await reviewOne(new Repo(dir), shas[0]!, shas[1]!, c.title, "");
+    // Resolve each bug's line from its text in the head version.
+    const bugLines = c.bugs.map((b) => {
+      const lines = (c.head[b.file] ?? "").split("\n");
+      const idx = lines.findIndex((l) => l.includes(b.at.trim()));
+      if (idx < 0) throw new Error(`case ${c.name}: bug anchor not found in ${b.file}`);
+      return { file: b.file, line: idx + 1 };
+    });
+    const hit = new Set<number>();
+    const findings = result.findings.map((f) => {
+      const i = bugLines.findIndex((b) => b.file === f.file && f.startLine - 4 <= b.line && b.line <= f.line + 4);
+      if (i >= 0) hit.add(i);
+      return { file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, source: f.source, matched: i >= 0 };
+    });
+    out.push(record(c.name, c.bugs.length, findings, hit.size, seconds, router, result.stats));
+    progress(out.at(-1)!);
+  }
+  return out;
+}
+
+// -------------------------------------------------------------- martian suite
+
+interface Golden {
+  pr_title: string;
+  url: string;
+  comments: { comment: string; severity: string; category?: string }[];
+}
+
+async function ghJson<T>(path: string): Promise<T> {
+  const { stdout } = await exec("gh", ["api", path], { maxBuffer: 32 * 1024 * 1024 });
+  return JSON.parse(stdout) as T;
+}
+
+async function preparePr(url: string): Promise<{ repo: Repo; base: string; head: string; title: string; body: string }> {
+  const m = /github\.com\/([^/]+)\/([^/]+)\/pull\/(\d+)/.exec(url);
+  if (!m) throw new Error(`unsupported URL ${url}`);
+  const [, owner, name, num] = m as unknown as [string, string, string, string];
+  const metaPath = join(CACHE, "meta", `${owner}__${name}__${num}.json`);
+  let meta: { base: string; head: string; title: string; body: string };
+  if (existsSync(metaPath)) meta = JSON.parse(readFileSync(metaPath, "utf8"));
+  else {
+    const pr = await ghJson<{ title: string; body: string | null; base: { sha: string }; head: { sha: string } }>(`repos/${owner}/${name}/pulls/${num}`);
+    const cmp = await ghJson<{ merge_base_commit: { sha: string } }>(`repos/${owner}/${name}/compare/${pr.base.sha}...${pr.head.sha}?per_page=1`);
+    meta = { base: cmp.merge_base_commit.sha, head: pr.head.sha, title: pr.title, body: pr.body ?? "" };
+    mkdirSync(dirname(metaPath), { recursive: true });
+    writeFileSync(metaPath, JSON.stringify(meta));
+  }
+  const dir = join(CACHE, "repos", `${owner}__${name}`);
+  const repo = new Repo(dir);
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true });
+    await repo.run(["init", "--bare", "--quiet", "."]);
+  }
+  for (const sha of [meta.base, meta.head]) {
+    if (await repo.resolve(sha)) continue;
+    await exec("git", ["fetch", "--quiet", "--no-tags", "--depth=1", `https://github.com/${owner}/${name}.git`, sha], { cwd: dir, timeout: 900_000 });
+  }
+  return { repo, ...meta };
+}
+
+const JUDGE_SYSTEM = `You are evaluating an AI code review tool. You are given the golden (expected) issues for a pull request and the tool's findings.
+For each finding, decide whether it identifies the SAME underlying issue as one of the golden issues. Accept semantic matches: different wording is fine if it is the same problem in the same code. A finding about a different problem, even in the same function, is not a match.
+Respond with ONLY a JSON object: {"matches":[{"finding":<finding number>,"golden":<golden number or null>,"reasoning":"brief"}]} with one entry per finding.`;
+
+async function judge(router: Router, golden: Golden, findings: Finding[]): Promise<(number | null)[]> {
+  if (findings.length === 0) return [];
+  const user = `Golden issues:\n${golden.comments.map((c, i) => `G${i + 1}. ${c.comment}`).join("\n")}\n\nTool findings:\n${findings.map((f, i) => `F${i + 1}. [${f.file}:${f.line}] ${f.title}\n${f.body}`).join("\n\n")}`;
+  const res = await router.chat({ messages: [{ role: "system", content: JUDGE_SYSTEM }, { role: "user", content: user }], schema: { name: "judge", schema: { type: "object" } }, stage: "verify", maxOutputTokens: 1500 });
+  const parsed = extractJson(res.text) as { matches?: { finding?: unknown; golden?: unknown }[] } | undefined;
+  const out: (number | null)[] = findings.map(() => null);
+  for (const m of parsed?.matches ?? []) {
+    const fi = Number(String(m.finding).replace(/\D/g, "")) - 1;
+    const gi = m.golden === null || m.golden === undefined ? NaN : Number(String(m.golden).replace(/\D/g, "")) - 1;
+    if (fi >= 0 && fi < findings.length && gi >= 0 && gi < golden.comments.length) out[fi] = gi;
+  }
+  return out;
+}
+
+async function runMartian(): Promise<CaseResult[]> {
+  const dir = join(CACHE, "martian", "offline", "golden_comments");
+  if (!existsSync(dir)) throw new Error(`dataset missing: git clone --depth=1 https://github.com/withmartian/code-review-benchmark ${join(CACHE, "martian")}`);
+  let all: Golden[] = [];
+  for (const f of ["cal_dot_com", "discourse", "grafana", "keycloak", "sentry"]) all.push(...(JSON.parse(readFileSync(join(dir, `${f}.json`), "utf8")) as Golden[]));
+  if (args.only) all = all.filter((g) => g.url.includes(args.only!));
+  // Interleave projects so a small --limit still covers every language.
+  const byProject = new Map<string, Golden[]>();
+  for (const g of all) {
+    const key = g.url.split("/")[4]!.split("-")[0]!;
+    byProject.set(key, [...(byProject.get(key) ?? []), g]);
+  }
+  const ordered: Golden[] = [];
+  for (let i = 0; ordered.length < all.length; i++) for (const list of byProject.values()) if (list[i]) ordered.push(list[i]!);
+  const selected = ordered.slice(0, args.limit ? Number(args.limit) : undefined);
+
+  const out: CaseResult[] = [];
+  const judgeRouter = newRouter(config());
+  for (const g of selected) {
+    const name = g.url.replace("https://github.com/", "");
+    try {
+      const pr = await preparePr(g.url);
+      const { result, router, seconds } = await reviewOne(pr.repo, pr.base, pr.head, pr.title, pr.body);
+      const matches = await judge(judgeRouter, g, result.findings);
+      const findings = result.findings.map((f, i) => ({ file: f.file, line: f.line, severity: f.severity, category: f.category, title: f.title, confidence: f.confidence, source: f.source, matched: matches[i] !== null && matches[i] !== undefined }));
+      const caught = new Set(matches.filter((x): x is number => x !== null)).size;
+      out.push(record(name, g.comments.length, findings, caught, seconds, router, result.stats));
+      progress(out.at(-1)!);
+    } catch (e) {
+      console.error(`  ${name}: failed: ${(e as Error).message.slice(0, 200)}`);
+    }
+  }
+  return out;
+}
+
+// -------------------------------------------------------------------- report
+
+function record(name: string, golden: number, findings: CaseResult["findings"], caught: number, seconds: number, router: Router, stats: { candidates: number; rejected: number; ungrounded: number; incomplete?: string }): CaseResult {
+  return { name, golden, findings, caught, seconds, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()] };
+}
+
+function progress(r: CaseResult): void {
+  const fp = r.findings.filter((f) => !f.matched).length;
+  console.error(`  ${r.name.padEnd(46)} caught ${r.caught}/${r.golden}  fp ${fp}  ${r.seconds.toFixed(0)}s  ${(r.inputTokens + r.outputTokens).toLocaleString("en-US")} tok${r.incomplete ? "  PARTIAL" : ""}`);
+}
+
+function summarize(results: CaseResult[]) {
+  const golden = results.reduce((n, r) => n + r.golden, 0);
+  const caught = results.reduce((n, r) => n + r.caught, 0);
+  const findings = results.reduce((n, r) => n + r.findings.length, 0);
+  const tp = results.reduce((n, r) => n + r.findings.filter((f) => f.matched).length, 0);
+  const clean = results.filter((r) => r.golden === 0);
+  const precision = findings ? tp / findings : 1;
+  const recall = golden ? caught / golden : 1;
+  const secs = results.map((r) => r.seconds).sort((a, b) => a - b);
+  const tokens = results.map((r) => r.inputTokens + r.outputTokens);
+  return {
+    cases: results.length,
+    golden,
+    findings,
+    truePositives: tp,
+    falsePositives: findings - tp,
+    precision,
+    recall,
+    f1: precision + recall ? (2 * precision * recall) / (precision + recall) : 0,
+    cleanCases: clean.length,
+    /** Share of clean pull requests that received at least one comment. */
+    cleanFalsePositiveRate: clean.length ? clean.filter((r) => r.findings.length > 0).length / clean.length : null,
+    commentsPerPr: results.length ? findings / results.length : 0,
+    medianSeconds: secs[Math.floor(secs.length / 2)] ?? 0,
+    p90Seconds: secs[Math.floor(secs.length * 0.9)] ?? 0,
+    meanTokensPerPr: tokens.length ? Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) : 0,
+    meanCallsPerPr: results.length ? results.reduce((n, r) => n + r.calls, 0) / results.length : 0,
+    candidates: results.reduce((n, r) => n + r.candidates, 0),
+    rejectedByVerifier: results.reduce((n, r) => n + r.rejected, 0),
+    ungrounded: results.reduce((n, r) => n + r.ungrounded, 0),
+    partialRuns: results.filter((r) => r.incomplete).length,
+    costUsdPerPr: 0,
+  };
+}
+
+const started = new Date().toISOString();
+const results = args.suite === "martian" ? await runMartian() : await runLocal();
+const summary = summarize(results);
+const label = args.label ?? `${args.suite}-${started.slice(0, 16).replace(/[:T]/g, "")}`;
+const providers = resolveProviders(config(), process.env).map((p) => `${p.name}:${p.model}`);
+mkdirSync(join(HERE, "results"), { recursive: true });
+writeFileSync(join(HERE, "results", `${label}.json`), JSON.stringify({ label, suite: args.suite, started, providers, options: { context: !args["no-context"], verify: !args["no-verify"], minConfidence: config().minConfidence }, summary, results }, null, 2));
+console.log(JSON.stringify({ label, providers, ...summary }, null, 2));
