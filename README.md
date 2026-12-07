@@ -209,6 +209,11 @@ node --experimental-strip-types bench/run.ts --suite local
 
 The runner measures precision, recall, the false positive rate on correct pull requests, time, and tokens for each pull request.
 
+[docs/BENCHMARK.md](docs/BENCHMARK.md) gives the method and the measured results:
+
+- On the local suite, the free Gemini lite model with the decision model had a precision of 1.00 and a recall of 0.90. The median time was 7 seconds.
+- On the Martian suite, the same models had a precision of 0.58 and a recall of 0.10. The paid tools in that benchmark find more defects.
+
 ## Development
 
 ```sh
@@ -229,6 +234,7 @@ Micronit has one runtime dependency (`yaml`). The build puts it in `dist/`. The 
 | `src/llm.ts` | Provider selection, rate limits, and budgets |
 | `src/prompts.ts` | Prompts and secret masking |
 | `src/review.ts` | The two model stages |
+| `src/walkthrough.ts` | Table of changes and sequence diagram |
 | `src/publish.ts` | Comment format and state |
 | `src/github.ts` | GitHub API calls |
 | `src/run.ts` | Pull request sequence |
