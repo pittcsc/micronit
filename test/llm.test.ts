@@ -204,3 +204,21 @@ test("an exhausted daily quota retires the model at once and the next in the cha
   assert.equal(retryDelayFromBody("Please retry in 1h2m3s."), 3_723_000);
   assert.equal(retryDelayFromBody("no hint"), undefined);
 });
+
+test("one timeout retires a provider when another can take over, but not when it is the only one", async () => {
+  let p1 = 0;
+  const f = (async (url: string | URL | Request) => {
+    if (String(url).includes("p1.")) {
+      p1++;
+      throw new DOMException("The operation was aborted due to timeout", "TimeoutError");
+    }
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  }) as typeof fetch;
+  const r = new Router([provider(), p2], budget, env, { fetch: f, ...clock() });
+  for (let i = 0; i < 3; i++) assert.equal((await r.chat(req)).provider, "p2");
+  assert.equal(p1, 1);
+  p1 = 0;
+  const solo = new Router([provider()], { ...budget, maxWaitSeconds: 600 }, env, { fetch: f, ...clock() });
+  await assert.rejects(solo.chat(req), NoProviderAvailable);
+  assert.equal(p1, 5);
+});

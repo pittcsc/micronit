@@ -246,6 +246,9 @@ export class Router {
         // A wait longer than a run can last means the quota is gone for today: stop using this provider.
         else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 300_000) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
+        // A reply that did not arrive in time costs the whole timeout, so when another
+        // provider can take over, one timeout is enough to stop using this one.
+        else if (/timeout/i.test(err.message) && this.states.some((o) => o !== s && !o.dead)) s.dead = true;
         else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
         // Overload and network errors clear up on their own; back off 3s, 6s, 12s, 24s.
         else s.blockedUntil = this.now() + (err.kind === "fatal" ? 2_000 : 1_500 * 2 ** s.failures);

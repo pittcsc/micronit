@@ -8071,6 +8071,7 @@ var Router = class {
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 3e5) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
+        else if (/timeout/i.test(err.message) && this.states.some((o) => o !== s && !o.dead)) s.dead = true;
         else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
         else s.blockedUntil = this.now() + (err.kind === "fatal" ? 2e3 : 1500 * 2 ** s.failures);
       }
