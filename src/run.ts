@@ -1,0 +1,247 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { ConfigError, makeIgnore, parseConfig, resolveProviders, type Config } from "./config.ts";
+import { parseDiff } from "./diff.ts";
+import { Repo } from "./git.ts";
+import { GitHubError, type GitHub, type ReviewComment } from "./github.ts";
+import { BudgetExceeded, NoProviderAvailable, Router } from "./llm.ts";
+import { formatComment, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
+import { isFixed, review } from "./review.ts";
+import { hintsFromSarif } from "./static.ts";
+import type { Finding } from "./types.ts";
+
+export const CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+
+export interface RunOptions {
+  gh: GitHub;
+  prNumber: number;
+  env: NodeJS.ProcessEnv;
+  serverUrl: string;
+  token: string;
+  /** Path to a SARIF file from an earlier analyzer step. */
+  sarifPath?: string;
+  /** Review even if this commit was already reviewed. */
+  force?: boolean;
+  /** Replaces the network fetch in tests. */
+  fetchCommits?: typeof fetchCommits;
+  log: (msg: string) => void;
+}
+
+export interface RunOutcome {
+  status: "reviewed" | "skipped";
+  reason?: string;
+  posted: number;
+  resolved: number;
+  findings: Finding[];
+}
+
+/**
+ * Fetches the given commits into a bare repository in a temp directory.
+ *
+ * A bare repository has no working tree, so no file from the pull request is
+ * ever written to disk as a file, let alone executed. The token is passed to
+ * git through environment-scoped config: it is not written to any config file
+ * and does not appear in the process arguments.
+ */
+export async function fetchCommits(serverUrl: string, repository: string, token: string, shas: string[]): Promise<{ repo: Repo; dir: string; missing: string[] }> {
+  const dir = await mkdtemp(join(tmpdir(), "vigil-"));
+  const repo = new Repo(dir);
+  await repo.run(["init", "--bare", "--quiet", "."]);
+  const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
+  const env = {
+    ...process.env,
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "1",
+    GIT_CONFIG_KEY_0: `http.${serverUrl}/.extraheader`,
+    GIT_CONFIG_VALUE_0: `AUTHORIZATION: basic ${auth}`,
+  };
+  const url = `${serverUrl}/${repository}.git`;
+  const missing: string[] = [];
+  for (const sha of shas) {
+    await new Promise<void>((resolve) => {
+      execFile("git", ["-c", "core.hooksPath=/dev/null", "fetch", "--quiet", "--no-tags", "--depth=1", url, sha], { cwd: dir, env, timeout: 300_000 }, (err) => {
+        if (err) missing.push(sha);
+        resolve();
+      });
+    });
+  }
+  return { repo, dir, missing };
+}
+
+/** Reads the first config file that exists at `ref`. */
+export async function loadConfig(repo: Repo, ref: string): Promise<Config> {
+  for (const path of CONFIG_PATHS) {
+    const text = await repo.show(ref, path, 100_000);
+    if (text !== undefined) return parseConfig(text);
+  }
+  return parseConfig(undefined);
+}
+
+export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
+  const { gh, log } = o;
+  const none = (reason: string): RunOutcome => ({ status: "skipped", reason, posted: 0, resolved: 0, findings: [] });
+
+  const pr = await gh.getPull(o.prNumber);
+  if (pr.state !== "open") return none("pull request is not open");
+
+  const [self, issueComments] = await Promise.all([gh.viewer(), gh.listIssueComments(pr.number)]);
+  const summary = issueComments.filter((c) => c.author === self).find((c) => readState(c.body));
+  const prev = summary ? readState(summary.body) : undefined;
+  if (prev?.sha === pr.headSha && !o.force) return none(`commit ${pr.headSha.slice(0, 7)} was already reviewed`);
+
+  const mergeBase = await gh.mergeBase(pr.baseSha, pr.headSha);
+  const wanted = [pr.headSha, mergeBase, pr.baseSha, ...(prev ? [prev.sha] : [])];
+  const { repo, dir, missing } = await (o.fetchCommits ?? fetchCommits)(o.serverUrl, `${gh.owner}/${gh.repo}`, o.token, [...new Set(wanted)]);
+  try {
+    if (missing.includes(pr.headSha) || missing.includes(mergeBase)) throw new Error("could not fetch the pull request commits");
+
+    // Configuration comes from the base branch. A pull request cannot change the
+    // rules it is reviewed under, switch providers, or raise its own budget.
+    let cfg: Config;
+    try {
+      cfg = await loadConfig(repo, missing.includes(pr.baseSha) ? mergeBase : pr.baseSha);
+    } catch (e) {
+      if (!(e instanceof ConfigError)) throw e;
+      log(`configuration error: ${e.message}`);
+      throw new Error(`.vigil.yml on the base branch is invalid: ${e.message}`);
+    }
+
+    if (pr.draft && cfg.skipDrafts) return none("draft pull request");
+    if (cfg.skipAuthors.includes(pr.author)) return none(`author ${pr.author} is in skip_authors`);
+
+    const ignored = makeIgnore(cfg.ignore);
+    const files = parseDiff(await repo.diff(mergeBase, pr.headSha)).filter((f) => !ignored(f.path));
+    const byPath = new Map(files.map((f) => [f.path, f]));
+
+    // Incremental: after the first review, only files touched since then are searched again.
+    let focus: Set<string> | undefined;
+    if (prev && !missing.includes(prev.sha)) {
+      focus = new Set((await repo.changedPaths(prev.sha, pr.headSha)).filter((p) => byPath.has(p)));
+      log(`incremental review: ${focus.size} file(s) changed since ${prev.sha.slice(0, 7)}`);
+    }
+
+    const spent = prev?.tokens ?? 0;
+    const remainingForPr = cfg.limits.maxTokensPerPr - spent;
+    const providers = remainingForPr > 0 ? resolveProviders(cfg, o.env) : [];
+    const router = new Router(
+      providers,
+      {
+        maxInputTokens: Math.max(0, Math.min(cfg.limits.maxInputTokensPerRun, remainingForPr)),
+        maxOutputTokens: cfg.limits.maxOutputTokensPerRun,
+        maxCalls: cfg.limits.maxCallsPerRun,
+        maxWaitSeconds: cfg.limits.maxWaitSeconds,
+      },
+      o.env,
+      { log },
+    );
+    log(providers.length ? `providers: ${providers.map((p) => `${p.name} (${p.model})`).join(" -> ")}` : "no LLM provider available");
+
+    let extraHints: Finding[] = [];
+    if (o.sarifPath) {
+      try {
+        extraHints = hintsFromSarif(await readFile(o.sarifPath, "utf8"), files);
+        log(`SARIF: ${extraHints.length} hint(s) on added lines`);
+      } catch (e) {
+        log(`could not read SARIF file: ${(e as Error).message}`);
+      }
+    }
+
+    const result = await review({ repo, headRef: pr.headSha, files, focus, title: pr.title, description: pr.body, config: cfg, router, extraHints, log });
+    const capMsg = `this pull request reached its token cap (${cfg.limits.maxTokensPerPr.toLocaleString("en-US")} tokens, set by limits.max_tokens_per_pr)`;
+    if (remainingForPr <= 0) result.stats.incomplete = `${capMsg}; only deterministic checks ran`;
+    // The run budget was the PR's remaining allowance, so name the real cause.
+    else if (result.stats.incomplete?.includes("token budget") && remainingForPr < cfg.limits.maxInputTokensPerRun) result.stats.incomplete = capMsg;
+    else if (providers.length === 0)
+      result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
+
+    const threads = ownThreads(await gh.listThreads(pr.number), self);
+
+    // Earlier findings: resolve the ones the new commits fixed.
+    let resolved = 0;
+    if (cfg.resolveOutdated && prev) {
+      const open = threads.filter((t) => !t.isResolved);
+      const changed = focus ?? new Set<string>();
+      let rechecks = 0;
+      for (const t of open) {
+        const gone = !byPath.has(t.path);
+        const touched = t.isOutdated || changed.has(t.path);
+        if (!gone && !touched) continue;
+        let fixed = gone;
+        if (!gone && rechecks < 6 && router.maxInputTokens > 0) {
+          rechecks++;
+          try {
+            fixed = await isFixed(router, repo, pr.headSha, t.body, t.path, t.line ?? t.originalLine ?? undefined);
+          } catch (e) {
+            if (!(e instanceof BudgetExceeded || e instanceof NoProviderAvailable)) throw e;
+            break;
+          }
+        }
+        if (!fixed) continue;
+        try {
+          await gh.resolveThread(t.id);
+          t.isResolved = true;
+          resolved++;
+        } catch (e) {
+          // Resolving needs more permission than commenting on some setups; say so in the thread instead.
+          log(`could not resolve thread (${(e as Error).message}); replying instead`);
+          await gh.replyToComment(pr.number, t.commentId, `Addressed as of \`${pr.headSha.slice(0, 7)}\`.`).catch(() => {});
+          t.isResolved = true;
+          resolved++;
+        }
+      }
+    }
+
+    const fresh = withoutDuplicates(result.findings, threads, byPath);
+    const toPost = fresh.slice(0, cfg.maxComments);
+    const overflow = fresh.slice(cfg.maxComments);
+
+    // Post everything as one review (one notification). If GitHub rejects the batch,
+    // usually because one line is not in its version of the diff, place comments one by one.
+    const comments = toPost.map((f) => formatComment(f, byPath));
+    const unplaced: Finding[] = [];
+    let posted = 0;
+    if (comments.length > 0) {
+      try {
+        await gh.createReview(pr.number, pr.headSha, "", comments);
+        posted = comments.length;
+      } catch (e) {
+        if (!(e instanceof GitHubError) || e.status !== 422) throw e;
+        log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
+        for (const [i, c] of comments.entries()) {
+          const single: ReviewComment = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
+          try {
+            await gh.createReviewComment(pr.number, pr.headSha, single);
+            posted++;
+          } catch {
+            unplaced.push(toPost[i]!);
+          }
+        }
+      }
+    }
+
+    const state: RunState = { sha: pr.headSha, tokens: spent + router.usage.inputTokens + router.usage.outputTokens, runs: (prev?.runs ?? 0) + 1 };
+    const body = formatSummary({
+      state,
+      posted,
+      openEarlier: threads.filter((t) => !t.isResolved).length,
+      resolved,
+      unplaced,
+      overflow,
+      filesReviewed: result.stats.filesReviewed,
+      filesSkipped: result.stats.filesSkipped,
+      incomplete: result.stats.incomplete,
+      usage: router.usage,
+      providers: [...router.perProvider.keys()],
+      incremental: !!prev,
+    });
+    if (summary) await gh.updateIssueComment(summary.id, body);
+    else await gh.createIssueComment(pr.number, body);
+
+    log(`done: ${posted} posted, ${resolved} resolved, ${result.stats.rejected} rejected by verification, ${result.stats.ungrounded} ungrounded`);
+    return { status: "reviewed", posted, resolved, findings: fresh };
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}

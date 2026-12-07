@@ -1,0 +1,428 @@
+import type { Config } from "./config.ts";
+import { ContextRetriever, renderSnippets } from "./context.ts";
+import { addedLines, commentableLines, estimateTokens, renderFileDiff } from "./diff.ts";
+import type { Repo } from "./git.ts";
+import { BudgetExceeded, NoProviderAvailable, extractJson, type Router } from "./llm.ts";
+import { DETECT_SCHEMA, Fence, VERIFY_SCHEMA, detectMessages, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
+import { runStaticAnalysis } from "./static.ts";
+import { CATEGORIES, SEVERITIES, type Category, type DiffFile, type Finding, type Severity } from "./types.ts";
+
+export interface ReviewInput {
+  repo: Repo;
+  headRef: string;
+  /** Every reviewable file in the PR (ignore rules already applied). */
+  files: DiffFile[];
+  /** Incremental runs: look for new defects only in these paths. */
+  focus?: Set<string>;
+  title: string;
+  description: string;
+  config: Config;
+  router: Router;
+  /** Hints from external analyzers (SARIF). */
+  extraHints?: Finding[];
+  log?: (msg: string) => void;
+}
+
+export interface ReviewStats {
+  filesReviewed: number;
+  filesSkipped: string[];
+  chunks: number;
+  candidates: number;
+  ungrounded: number;
+  verified: number;
+  rejected: number;
+  staticDirect: number;
+  staticHints: number;
+  /** Set when the run stopped early (budget or rate limits). */
+  incomplete?: string;
+}
+
+export interface ReviewResult {
+  findings: Finding[];
+  /** Candidates the verifier turned down, for debugging and the benchmark. */
+  rejected: { finding: Finding; verdict: string; confidence: number; reasoning: string }[];
+  stats: ReviewStats;
+}
+
+const SYSTEM_OVERHEAD_TOKENS = 1_800;
+const sevRank = (s: Severity): number => SEVERITIES.indexOf(s);
+
+function norm(s: string): string {
+  return s.replace(/\s+/g, "");
+}
+
+function filePriority(path: string): number {
+  if (/\.(?:md|mdx|rst|txt)$/i.test(path)) return 3;
+  if (/(?:^|\/)(?:tests?|__tests__|spec|e2e|fixtures?|testdata)\/|[._-](?:test|spec)\.[a-z]+$|_test\.go$/i.test(path)) return 2;
+  if (/\.(?:json|ya?ml|toml|ini|cfg|css|scss|html)$/i.test(path)) return 1;
+  return 0;
+}
+
+/** Cuts a rendered file diff to a token allowance at a line boundary. */
+function clip(text: string, maxTokens: number): { text: string; clipped: boolean } {
+  if (estimateTokens(text) <= maxTokens) return { text, clipped: false };
+  const maxChars = Math.floor(maxTokens * 3.6);
+  const cut = text.lastIndexOf("\n", maxChars);
+  return { text: `${text.slice(0, cut > 0 ? cut : maxChars)}\n[... rest of this file's diff omitted: too large ...]`, clipped: true };
+}
+
+interface RawCandidate {
+  file?: unknown;
+  start_line?: unknown;
+  end_line?: unknown;
+  severity?: unknown;
+  category?: unknown;
+  title?: unknown;
+  explanation?: unknown;
+  failure_scenario?: unknown;
+  quote?: unknown;
+  suggestion?: unknown;
+}
+
+/**
+ * Turns one raw model candidate into a Finding, or undefined if it cannot be
+ * trusted. The quoted line is the anchor of record: models miscount line
+ * numbers far more often than they misquote, so when the quote is found in the
+ * diff the finding is placed there, and when it is not found anywhere the
+ * candidate is dropped as ungrounded.
+ */
+export function validateCandidate(raw: RawCandidate, byPath: Map<string, DiffFile>, cfg: Config): Finding | "ungrounded" | undefined {
+  if (typeof raw !== "object" || raw === null) return undefined;
+  if (typeof raw.file !== "string" || typeof raw.title !== "string" || typeof raw.explanation !== "string") return undefined;
+  const file = byPath.get(raw.file.trim().replace(/^[ab]\//, ""));
+  if (!file) return undefined;
+  if (!SEVERITIES.includes(raw.severity as Severity) || !(CATEGORIES as readonly string[]).includes(raw.category as string)) return undefined;
+  const title = raw.title.trim();
+  const explanation = raw.explanation.trim();
+  if (title.length < 8 || explanation.length < 20) return undefined;
+
+  let start = Number(raw.start_line);
+  let end = Number(raw.end_line);
+  if (!Number.isInteger(start) || !Number.isInteger(end)) return undefined;
+  if (end < start) [start, end] = [end, start];
+
+  const commentable = commentableLines(file);
+  const added = addedLines(file);
+
+  const quote = typeof raw.quote === "string" ? norm(raw.quote.replace(/^\s*\d+\s*[+ ]\s/, "")) : "";
+  let quoteLine: number | undefined;
+  if (quote.length >= 6) {
+    let bestDist = Infinity;
+    for (const h of file.hunks)
+      for (const l of h.lines) {
+        if (l.newLine === undefined) continue;
+        const text = norm(l.text);
+        if (text.length < 4 || !(text.includes(quote) || (text.length >= 12 && quote.includes(text)))) continue;
+        // Prefer an added line, then the one closest to where the model pointed.
+        const dist = Math.abs(l.newLine - end) + (l.kind === "add" ? 0 : 1000);
+        if (dist < bestDist) {
+          bestDist = dist;
+          quoteLine = l.newLine;
+        }
+      }
+    if (quoteLine === undefined) return "ungrounded";
+  }
+
+  if (quoteLine !== undefined && (quoteLine < start || quoteLine > end)) {
+    // The numbers and the quote disagree; trust the quote.
+    start = end = quoteLine;
+  }
+  if (end - start > 30) start = end = quoteLine ?? end;
+  if (!commentable.has(end)) {
+    // Snap to the nearest line GitHub will accept, within a few lines.
+    let best: number | undefined;
+    for (const n of commentable) if (Math.abs(n - end) <= 3 && (best === undefined || Math.abs(n - end) < Math.abs(best - end))) best = n;
+    if (best === undefined) return quote ? undefined : "ungrounded";
+    start = end = best;
+  }
+  if (!commentable.has(start)) start = end;
+  // A multi-line comment must sit inside one hunk.
+  const hunk = file.hunks.find((h) => h.lines.some((l) => l.newLine === end));
+  if (!hunk?.lines.some((l) => l.newLine === start)) start = end;
+  // The reviewer comments on the change: the range must touch or sit next to an added line.
+  let nearAdded = false;
+  for (let n = start - 3; n <= end + 3; n++) if (added.has(n)) nearAdded = true;
+  if (!nearAdded && file.additions > 0) return undefined;
+
+  const scenario = typeof raw.failure_scenario === "string" ? raw.failure_scenario.trim() : "";
+  let suggestion: string | undefined;
+  if (cfg.suggestions && typeof raw.suggestion === "string" && raw.suggestion.trim() && raw.suggestion.split("\n").length <= 30) {
+    let allAdded = true;
+    for (let n = start; n <= end; n++) if (!added.has(n)) allAdded = false;
+    if (allAdded) suggestion = raw.suggestion.replace(/^```\w*\n|\n```\s*$/g, "");
+  }
+
+  return {
+    file: file.path,
+    startLine: start,
+    line: end,
+    severity: raw.severity as Severity,
+    category: raw.category as Category,
+    title: title.slice(0, 160),
+    body: [explanation.slice(0, 900), scenario ? `**Failure scenario:** ${scenario.slice(0, 600)}` : ""].filter(Boolean).join("\n\n"),
+    suggestion,
+    confidence: 0,
+    source: "llm",
+  };
+}
+
+function overlaps(a: Finding, b: Finding): boolean {
+  return a.file === b.file && a.startLine <= b.line + 2 && b.startLine <= a.line + 2;
+}
+
+/** Keeps the most severe of any findings that sit on the same lines. */
+export function dedupe(findings: Finding[]): Finding[] {
+  const sorted = [...findings].sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence);
+  const out: Finding[] = [];
+  for (const f of sorted) if (!out.some((o) => overlaps(o, f) && (o.category === f.category || o.line === f.line))) out.push(f);
+  return out;
+}
+
+interface Verdict {
+  verdict: "confirmed" | "rejected" | "uncertain";
+  confidence: number;
+  reasoning: string;
+  evidence: string;
+}
+
+export function parseVerdict(text: string): Verdict | undefined {
+  const j = extractJson(text) as Partial<Verdict> | undefined;
+  if (!j || typeof j !== "object") return undefined;
+  if (j.verdict !== "confirmed" && j.verdict !== "rejected" && j.verdict !== "uncertain") return undefined;
+  let confidence = Number(j.confidence);
+  if (!Number.isFinite(confidence)) return undefined;
+  // Some models answer on a 0-10 or 0-100 scale despite the instruction.
+  if (confidence > 1 && confidence <= 10) confidence /= 10;
+  else if (confidence > 10 && confidence <= 100) confidence /= 100;
+  return {
+    verdict: j.verdict,
+    confidence: Math.min(1, Math.max(0, confidence)),
+    reasoning: typeof j.reasoning === "string" ? j.reasoning.slice(0, 1200) : "",
+    evidence: typeof j.evidence === "string" ? j.evidence : "",
+  };
+}
+
+async function pool<T>(items: T[], n: number, fn: (item: T, i: number) => Promise<void>): Promise<void> {
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(n, items.length) }, async () => {
+      while (next < items.length) {
+        const i = next++;
+        await fn(items[i]!, i);
+      }
+    }),
+  );
+}
+
+const IDENT_RE = /`([A-Za-z_$][\w$.]{2,})\(?\)?`|\b([A-Za-z_$][\w$]*[A-Z_][\w$]*|[a-z]+_[a-z_]+)\b/g;
+
+function identifiersIn(text: string): string[] {
+  const out = new Set<string>();
+  for (const m of text.matchAll(IDENT_RE)) {
+    const name = (m[1] ?? m[2] ?? "").split(".").pop()!;
+    if (name.length >= 3) out.add(name);
+  }
+  return [...out].slice(0, 12);
+}
+
+export async function review(input: ReviewInput): Promise<ReviewResult> {
+  const { config: cfg, router } = input;
+  const log = input.log ?? (() => {});
+  const fence = new Fence();
+  const retriever = new ContextRetriever(input.repo, input.headRef);
+  const byPath = new Map(input.files.map((f) => [f.path, f]));
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+
+  let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
+  if (input.focus) targets = targets.filter((f) => input.focus!.has(f.path));
+  targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
+  if (targets.length > cfg.limits.maxFiles) {
+    stats.filesSkipped.push(...targets.slice(cfg.limits.maxFiles).map((f) => f.path));
+    targets = targets.slice(0, cfg.limits.maxFiles);
+  }
+
+  // Stage 0: deterministic checks. These do not depend on any model.
+  const stat = cfg.static.enabled ? runStaticAnalysis(targets, cfg.static.disableRules) : { direct: [], hints: [] };
+  const hints = [...stat.hints, ...(input.extraHints ?? []).filter((h) => byPath.has(h.file))];
+  stats.staticDirect = stat.direct.length;
+  stats.staticHints = hints.length;
+
+  const stop = (e: unknown): boolean => {
+    if (e instanceof BudgetExceeded || e instanceof NoProviderAvailable) {
+      stats.incomplete ??= e.message;
+      return true;
+    }
+    return false;
+  };
+
+  // Stage 1: candidate detection, in chunks sized to the largest provider window.
+  const window = router.maxInputTokens;
+  const candidates: Finding[] = [];
+  if (window > 0 && targets.length > 0) {
+    const chunkBudget = Math.max(1_500, window - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
+    interface Part {
+      file: DiffFile;
+      diff: string;
+      context: string;
+      tokens: number;
+    }
+    const parts: Part[] = [];
+    for (const file of targets) {
+      const rendered = clip(redactSecrets(renderFileDiff(file)), Math.floor(chunkBudget * 0.7));
+      const diffTokens = estimateTokens(rendered.text);
+      let context = "";
+      if (cfg.context.enabled) {
+        const allowance = Math.min(cfg.context.maxTokens, Math.floor(chunkBudget * 0.45), Math.max(500, diffTokens * 2), chunkBudget - diffTokens - 100);
+        try {
+          context = redactSecrets(renderSnippets(await retriever.forFile(file, input.files, allowance)));
+        } catch (e) {
+          // Context is an aid; a retrieval failure must not stop the review.
+          log(`context retrieval failed for ${file.path}: ${(e as Error).message}`);
+        }
+      }
+      parts.push({ file, diff: `### File: ${safePath(file.path)}${file.status === "added" ? " (new file)" : ""}\n${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
+    }
+
+    const chunks: Part[][] = [];
+    let cur: Part[] = [];
+    let curTokens = 0;
+    for (const p of parts) {
+      if (cur.length > 0 && curTokens + p.tokens > chunkBudget) {
+        chunks.push(cur);
+        cur = [];
+        curTokens = 0;
+      }
+      cur.push(p);
+      curTokens += p.tokens;
+    }
+    if (cur.length) chunks.push(cur);
+    stats.chunks = chunks.length;
+
+    await pool(chunks, 2, async (chunk, idx) => {
+      if (stats.incomplete) return;
+      const paths = new Set(chunk.map((p) => p.file.path));
+      const messages = detectMessages({
+        fence,
+        instructions: cfg.instructions,
+        title: input.title,
+        description: redactSecrets(input.description),
+        diff: chunk.map((p) => p.diff).join("\n\n"),
+        context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
+        hints: hints.filter((h) => paths.has(h.file)),
+        otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
+      });
+      try {
+        const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+        const parsed = extractJson(res.text) as { findings?: unknown } | undefined;
+        const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
+        if (!parsed) log(`chunk ${idx + 1}: reply was not JSON; ignored`);
+        for (const raw of list) {
+          const f = validateCandidate(raw as RawCandidate, byPath, cfg);
+          // A candidate for a file outside this chunk was not derived from its diff.
+          if (f === "ungrounded") stats.ungrounded++;
+          else if (f && paths.has(f.file)) candidates.push(f);
+        }
+        stats.filesReviewed += chunk.length;
+        log(`chunk ${idx + 1}/${chunks.length} (${res.provider}): ${list.length} raw candidates`);
+      } catch (e) {
+        if (!stop(e)) throw e;
+        stats.filesSkipped.push(...chunk.map((p) => p.file.path));
+      }
+    });
+  } else if (targets.length > 0) {
+    stats.incomplete = "no LLM provider is configured; only deterministic checks ran";
+  }
+
+  // High-severity static hints get a verification pass even if the detector did not pick them up.
+  const strongHints = hints.filter((h) => sevRank(h.severity) <= sevRank("high") && !candidates.some((c) => overlaps(c, h))).slice(0, 4);
+  let pending = dedupe([...candidates, ...strongHints]).filter(
+    (f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity),
+  );
+  // Anything a direct static rule already reports does not need a second comment.
+  pending = pending.filter((f) => !stat.direct.some((d) => d.file === f.file && Math.abs(d.line - f.line) <= 1));
+  stats.candidates = pending.length;
+  pending = pending.slice(0, cfg.limits.maxCandidates);
+
+  // Stage 2: each candidate is checked on its own against the current code.
+  const confirmed: Finding[] = [];
+  const rejected: ReviewResult["rejected"] = [];
+  await pool(pending, 2, async (f) => {
+    if (stats.incomplete || router.maxInputTokens === 0) return;
+    const file = byPath.get(f.file)!;
+    const budget = Math.max(1_500, router.maxInputTokens - SYSTEM_OVERHEAD_TOKENS - 600);
+    const win = await retriever.window(f.file, f.line, 60, 40);
+    if (!win) return;
+    const fileDiff = clip(redactSecrets(renderFileDiff(file)), Math.floor(budget * 0.4)).text;
+    const code = clip(redactSecrets(win.text), Math.floor(budget * 0.35)).text;
+    let context = "";
+    if (cfg.context.enabled) {
+      const names = identifiersIn(`${f.title}\n${f.body}`);
+      const snips = await retriever.lookup(names, f.file, Math.floor(budget * 0.2), input.files).catch(() => []);
+      context = redactSecrets(renderSnippets(snips.filter((s) => !(s.path === f.file && s.startLine >= win.start && s.endLine <= win.end))));
+    }
+    try {
+      const res = await router.chat({
+        messages: verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context }),
+        schema: VERIFY_SCHEMA,
+        stage: "verify",
+        maxOutputTokens: 700,
+      });
+      const v = parseVerdict(res.text);
+      if (!v) {
+        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "" });
+        stats.rejected++;
+        return;
+      }
+      let { verdict, confidence } = v;
+      if (verdict === "confirmed") {
+        // Grounding: the evidence must be a real line of the file near the finding.
+        const ev = norm(v.evidence.replace(/^\s*\d+\s{1,3}/, ""));
+        const hay = win.text.split("\n").map((l) => norm(l.replace(/^\s*\d+\s{3}/, "")));
+        if (ev.length < 6 || !hay.some((l) => l.length >= 4 && (l.includes(ev) || ev.includes(l) && l.length >= 12))) {
+          verdict = "uncertain";
+          confidence = Math.min(confidence, 0.4);
+        }
+      }
+      if (verdict === "confirmed" && confidence >= cfg.minConfidence) {
+        confirmed.push({ ...f, confidence });
+        stats.verified++;
+      } else {
+        rejected.push({ finding: f, verdict, confidence, reasoning: v.reasoning });
+        stats.rejected++;
+      }
+    } catch (e) {
+      if (!stop(e)) throw e;
+    }
+  });
+
+  const findings = dedupe([...stat.direct, ...confirmed])
+    .filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity))
+    .sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
+
+  return { findings, rejected, stats };
+}
+
+/** True if an earlier finding is no longer present in the current code at `path`. */
+export async function isFixed(
+  router: Router,
+  repo: Repo,
+  headRef: string,
+  claim: string,
+  path: string,
+  line: number | undefined,
+): Promise<boolean> {
+  const retriever = new ContextRetriever(repo, headRef);
+  const win = await retriever.window(path, line ?? 1, line ? 50 : 0, line ? 50 : 200);
+  // The file is gone, so the code the comment was about is gone.
+  if (!win) return true;
+  const fence = new Fence();
+  const budget = Math.max(1_000, router.maxInputTokens - 1_200);
+  const res = await router.chat({
+    messages: recheckMessages({ fence, claim: redactSecrets(claim), path, window: clip(redactSecrets(win.text), Math.floor(budget * 0.7)).text }),
+    schema: VERIFY_SCHEMA,
+    stage: "verify",
+    maxOutputTokens: 400,
+  });
+  const v = parseVerdict(res.text);
+  return v?.verdict === "rejected" && v.confidence >= 0.7;
+}

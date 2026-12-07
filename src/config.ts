@@ -1,0 +1,358 @@
+import { parse as parseYaml } from "yaml";
+import { CATEGORIES, SEVERITIES, type Category, type Severity } from "./types.ts";
+
+export interface ProviderConfig {
+  name: string;
+  baseUrl: string;
+  model: string;
+  /** Model for the verification stage; defaults to `model`. */
+  verifyModel?: string;
+  /** Name of the environment variable holding the key. Empty for keyless local servers. */
+  apiKeyEnv: string;
+  /** Requests per minute the client allows itself. */
+  rpm: number;
+  /** Input tokens per minute the client allows itself. */
+  tpm: number;
+  /** Largest prompt, in tokens, this provider is sent. */
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  /** "json_schema" (strict), "json_object", or "none" (prompt-only). */
+  structured: "json_schema" | "json_object" | "none";
+}
+
+/**
+ * Free-tier presets. Limits are deliberately a little under the published
+ * numbers; they are a client-side throttle, and the server's 429 is still
+ * honoured. Checked 2026-12; providers change these often, so every field can
+ * be overridden in `.vigil.yml`.
+ */
+export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
+  gemini: {
+    name: "gemini",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+    model: "gemini-4-hydrogen",
+    apiKeyEnv: "GEMINI_API_KEY",
+    rpm: 8,
+    tpm: 200_000,
+    maxInputTokens: 120_000,
+    maxOutputTokens: 8_000,
+    structured: "json_object",
+  },
+  cerebras: {
+    name: "cerebras",
+    baseUrl: "https://api.cerebras.ai/v1",
+    model: "gpt-oss-120b",
+    apiKeyEnv: "CEREBRAS_API_KEY",
+    rpm: 5,
+    tpm: 28_000,
+    maxInputTokens: 24_000,
+    maxOutputTokens: 4_000,
+    structured: "json_object",
+  },
+  groq: {
+    name: "groq",
+    baseUrl: "https://api.groq.com/openai/v1",
+    model: "openai/gpt-oss-120b",
+    apiKeyEnv: "GROQ_API_KEY",
+    rpm: 25,
+    tpm: 7_500,
+    maxInputTokens: 6_000,
+    maxOutputTokens: 2_000,
+    structured: "json_object",
+  },
+  openrouter: {
+    name: "openrouter",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "recursive/flint-v1.1:free",
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    rpm: 15,
+    tpm: 200_000,
+    maxInputTokens: 60_000,
+    maxOutputTokens: 4_000,
+    structured: "json_object",
+  },
+  ollama: {
+    name: "ollama",
+    baseUrl: "http://127.0.0.1:11434/v1",
+    model: "qwen2.5-coder:7b",
+    apiKeyEnv: "",
+    rpm: 600,
+    tpm: 10_000_000,
+    maxInputTokens: 6_000,
+    maxOutputTokens: 1_500,
+    structured: "json_object",
+  },
+};
+
+export interface Config {
+  instructions: string;
+  ignore: string[];
+  minSeverity: Severity;
+  minConfidence: number;
+  maxComments: number;
+  categories: Category[];
+  suggestions: boolean;
+  resolveOutdated: boolean;
+  skipDrafts: boolean;
+  skipAuthors: string[];
+  /** Ordered fallback chain. Empty means "every preset whose key is present". */
+  providers: ProviderConfig[];
+  limits: {
+    maxInputTokensPerRun: number;
+    maxOutputTokensPerRun: number;
+    maxCallsPerRun: number;
+    /** Cumulative cap across all runs on one PR; tracked in the summary comment. */
+    maxTokensPerPr: number;
+    maxFiles: number;
+    maxCandidates: number;
+    /** Longest the run will wait on rate limits in total, in seconds. */
+    maxWaitSeconds: number;
+  };
+  static: { enabled: boolean; disableRules: string[] };
+  context: { enabled: boolean; maxTokens: number };
+}
+
+export const DEFAULT_IGNORE = [
+  "**/node_modules/**",
+  "**/vendor/**",
+  "**/dist/**",
+  "**/build/**",
+  "**/*.min.js",
+  "**/*.min.css",
+  "**/*.map",
+  "**/*.lock",
+  "**/package-lock.json",
+  "**/pnpm-lock.yaml",
+  "**/go.sum",
+  "**/*.snap",
+  "**/*.svg",
+  "**/*.pb.go",
+  "**/*_pb2.py",
+  "**/*.generated.*",
+];
+
+export function defaultConfig(): Config {
+  return {
+    instructions: "",
+    ignore: [...DEFAULT_IGNORE],
+    minSeverity: "medium",
+    minConfidence: 0.7,
+    maxComments: 8,
+    categories: [...CATEGORIES],
+    suggestions: true,
+    resolveOutdated: true,
+    skipDrafts: true,
+    skipAuthors: ["dependabot[bot]", "renovate[bot]"],
+    providers: [],
+    limits: {
+      maxInputTokensPerRun: 400_000,
+      maxOutputTokensPerRun: 40_000,
+      maxCallsPerRun: 40,
+      maxTokensPerPr: 3_000_000,
+      maxFiles: 60,
+      maxCandidates: 15,
+      maxWaitSeconds: 240,
+    },
+    static: { enabled: true, disableRules: [] },
+    context: { enabled: true, maxTokens: 12_000 },
+  };
+}
+
+export class ConfigError extends Error {}
+
+type Obj = Record<string, unknown>;
+
+function obj(v: unknown, where: string): Obj {
+  if (v === undefined || v === null) return {};
+  if (typeof v !== "object" || Array.isArray(v)) throw new ConfigError(`${where} must be a mapping`);
+  return v as Obj;
+}
+
+function num(o: Obj, key: string, where: string, fallback: number, min: number, max: number): number {
+  const v = o[key];
+  if (v === undefined) return fallback;
+  if (typeof v !== "number" || !Number.isFinite(v) || v < min || v > max)
+    throw new ConfigError(`${where}.${key} must be a number between ${min} and ${max}`);
+  return v;
+}
+
+function bool(o: Obj, key: string, where: string, fallback: boolean): boolean {
+  const v = o[key];
+  if (v === undefined) return fallback;
+  if (typeof v !== "boolean") throw new ConfigError(`${where}.${key} must be true or false`);
+  return v;
+}
+
+function strList(o: Obj, key: string, where: string, fallback: string[]): string[] {
+  const v = o[key];
+  if (v === undefined) return fallback;
+  if (!Array.isArray(v) || v.some((x) => typeof x !== "string"))
+    throw new ConfigError(`${where}.${key} must be a list of strings`);
+  return v as string[];
+}
+
+function oneOf<T extends string>(o: Obj, key: string, where: string, fallback: T, allowed: readonly T[]): T {
+  const v = o[key];
+  if (v === undefined) return fallback;
+  if (typeof v !== "string" || !allowed.includes(v as T))
+    throw new ConfigError(`${where}.${key} must be one of: ${allowed.join(", ")}`);
+  return v as T;
+}
+
+function unknownKeys(o: Obj, allowed: string[], where: string): void {
+  for (const k of Object.keys(o)) {
+    if (!allowed.includes(k)) throw new ConfigError(`unknown key ${where ? `${where}.` : ""}${k}`);
+  }
+}
+
+function parseProvider(raw: unknown, i: number): ProviderConfig {
+  const where = `providers[${i}]`;
+  if (typeof raw === "string") {
+    const preset = PROVIDER_PRESETS[raw];
+    if (!preset) throw new ConfigError(`${where}: unknown provider "${raw}" (known: ${Object.keys(PROVIDER_PRESETS).join(", ")})`);
+    return { ...preset };
+  }
+  const o = obj(raw, where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
+  const preset = PROVIDER_PRESETS[o.name];
+  const str = (key: string, fallback: string | undefined): string | undefined => {
+    const v = o[key];
+    if (v === undefined) return fallback;
+    if (typeof v !== "string") throw new ConfigError(`${where}.${key} must be a string`);
+    return v;
+  };
+  const baseUrl = str("base_url", preset?.baseUrl);
+  const model = str("model", preset?.model);
+  if (!baseUrl || !model) throw new ConfigError(`${where}: a custom provider needs base_url and model`);
+  let url: URL;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw new ConfigError(`${where}.base_url is not a valid URL`);
+  }
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+  // A key sent over plain HTTP is readable by anything on the path.
+  if (url.protocol !== "https:" && !local) throw new ConfigError(`${where}.base_url must use https (http is allowed for localhost only)`);
+  return {
+    name: o.name,
+    baseUrl: baseUrl.replace(/\/+$/, ""),
+    model,
+    verifyModel: str("verify_model", preset?.verifyModel),
+    apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
+    rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 100_000),
+    tpm: num(o, "tpm", where, preset?.tpm ?? 30_000, 1_000, 1e9),
+    maxInputTokens: num(o, "max_input_tokens", where, preset?.maxInputTokens ?? 16_000, 1_000, 2_000_000),
+    maxOutputTokens: num(o, "max_output_tokens", where, preset?.maxOutputTokens ?? 2_000, 200, 100_000),
+    structured: oneOf(o, "structured", where, preset?.structured ?? "json_object", ["json_schema", "json_object", "none"] as const),
+  };
+}
+
+/** Parses and validates `.vigil.yml`. Unknown keys are errors so typos do not silently do nothing. */
+export function parseConfig(text: string | undefined): Config {
+  const cfg = defaultConfig();
+  if (!text || !text.trim()) return cfg;
+  let doc: unknown;
+  try {
+    doc = parseYaml(text, { maxAliasCount: 20 });
+  } catch (e) {
+    throw new ConfigError(`invalid YAML: ${(e as Error).message.split("\n")[0]}`);
+  }
+  const root = obj(doc, ".vigil.yml");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
+
+  if (root.instructions !== undefined) {
+    if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
+    cfg.instructions = root.instructions.slice(0, 8000);
+  }
+
+  const paths = obj(root.paths, "paths");
+  unknownKeys(paths, ["ignore", "ignore_defaults"], "paths");
+  const extra = strList(paths, "ignore", "paths", []);
+  cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
+
+  const review = obj(root.review, "review");
+  unknownKeys(review, ["min_severity", "min_confidence", "max_comments", "categories", "suggestions", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  cfg.minSeverity = oneOf(review, "min_severity", "review", cfg.minSeverity, SEVERITIES);
+  cfg.minConfidence = num(review, "min_confidence", "review", cfg.minConfidence, 0, 1);
+  cfg.maxComments = num(review, "max_comments", "review", cfg.maxComments, 0, 50);
+  const cats = strList(review, "categories", "review", cfg.categories);
+  for (const c of cats) if (!(CATEGORIES as readonly string[]).includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
+  cfg.categories = cats as Category[];
+  cfg.suggestions = bool(review, "suggestions", "review", cfg.suggestions);
+  cfg.resolveOutdated = bool(review, "resolve_outdated", "review", cfg.resolveOutdated);
+  cfg.skipDrafts = bool(review, "skip_drafts", "review", cfg.skipDrafts);
+  cfg.skipAuthors = strList(review, "skip_authors", "review", cfg.skipAuthors);
+
+  if (root.providers !== undefined) {
+    if (!Array.isArray(root.providers)) throw new ConfigError("providers must be a list");
+    cfg.providers = root.providers.map(parseProvider);
+  }
+
+  const limits = obj(root.limits, "limits");
+  unknownKeys(limits, ["max_input_tokens_per_run", "max_output_tokens_per_run", "max_calls_per_run", "max_tokens_per_pr", "max_files", "max_candidates", "max_wait_seconds"], "limits");
+  const L = cfg.limits;
+  L.maxInputTokensPerRun = num(limits, "max_input_tokens_per_run", "limits", L.maxInputTokensPerRun, 1_000, 1e8);
+  L.maxOutputTokensPerRun = num(limits, "max_output_tokens_per_run", "limits", L.maxOutputTokensPerRun, 500, 1e7);
+  L.maxCallsPerRun = num(limits, "max_calls_per_run", "limits", L.maxCallsPerRun, 1, 1000);
+  L.maxTokensPerPr = num(limits, "max_tokens_per_pr", "limits", L.maxTokensPerPr, 1_000, 1e10);
+  L.maxFiles = num(limits, "max_files", "limits", L.maxFiles, 1, 1000);
+  L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
+  L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
+
+  const st = obj(root.static, "static");
+  unknownKeys(st, ["enabled", "disable_rules"], "static");
+  cfg.static.enabled = bool(st, "enabled", "static", true);
+  cfg.static.disableRules = strList(st, "disable_rules", "static", []);
+
+  const ctx = obj(root.context, "context");
+  unknownKeys(ctx, ["enabled", "max_tokens"], "context");
+  cfg.context.enabled = bool(ctx, "enabled", "context", true);
+  cfg.context.maxTokens = num(ctx, "max_tokens", "context", cfg.context.maxTokens, 0, 500_000);
+
+  return cfg;
+}
+
+/**
+ * The providers to try, in order. With no `providers` list in the config, every
+ * preset whose key is present in the environment is used; Ollama joins only
+ * when OLLAMA_HOST or VIGIL_OLLAMA is set, since a keyless preset is otherwise
+ * indistinguishable from "configured".
+ */
+export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderConfig[] {
+  if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
+  const out: ProviderConfig[] = [];
+  for (const p of Object.values(PROVIDER_PRESETS)) {
+    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.VIGIL_OLLAMA || env.OLLAMA_HOST) {
+      const copy = { ...p };
+      const model = env[`VIGIL_${p.name.toUpperCase()}_MODEL`];
+      if (model) copy.model = model;
+      out.push(copy);
+    }
+  }
+  return out;
+}
+
+/** Glob match supporting `**`, `*` and `?`. */
+export function globToRegExp(glob: string): RegExp {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        i++;
+        if (glob[i + 1] === "/") {
+          i++;
+          re += "(?:.*/)?";
+        } else re += ".*";
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+export function makeIgnore(globs: string[]): (path: string) => boolean {
+  const res = globs.map(globToRegExp);
+  return (path) => res.some((r) => r.test(path));
+}

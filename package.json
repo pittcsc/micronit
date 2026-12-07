@@ -1,0 +1,28 @@
+{
+  "name": "vigil",
+  "version": "0.1.0",
+  "description": "Open-source AI pull request reviewer that runs entirely in GitHub Actions on free-tier or local models",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.6"
+  },
+  "bin": {
+    "vigil": "dist/cli.js"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test --test-reporter=dot 'test/**/*.test.ts'",
+    "build": "esbuild src/action.ts src/cli.ts --bundle --platform=node --target=node20 --format=esm --outdir=dist --banner:js=\"import{createRequire}from'node:module';const require=createRequire(import.meta.url);\"",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  },
+  "dependencies": {
+    "yaml": "2.9.1"
+  }
+}

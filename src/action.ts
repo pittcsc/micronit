@@ -1,0 +1,92 @@
+import { readFileSync } from "node:fs";
+import { GitHub } from "./github.ts";
+import { redact } from "./llm.ts";
+import { runOnPullRequest } from "./run.ts";
+import { SEVERITIES, type Severity } from "./types.ts";
+
+/** Action inputs arrive as INPUT_<NAME> with the name upper-cased; hyphens are kept. */
+function input(name: string): string {
+  return (process.env[`INPUT_${name.toUpperCase()}`] ?? process.env[`INPUT_${name.toUpperCase().replace(/-/g, "_")}`] ?? "").trim();
+}
+
+const KEY_INPUTS: Record<string, string> = {
+  "gemini-api-key": "GEMINI_API_KEY",
+  "cerebras-api-key": "CEREBRAS_API_KEY",
+  "groq-api-key": "GROQ_API_KEY",
+  "openrouter-api-key": "OPENROUTER_API_KEY",
+  "llm-api-key": "VIGIL_LLM_API_KEY",
+};
+
+interface EventPayload {
+  pull_request?: { number: number };
+  issue?: { number: number; pull_request?: unknown };
+  comment?: { body?: string; author_association?: string };
+}
+
+async function main(): Promise<number> {
+  const secrets: string[] = [];
+  const env = { ...process.env };
+  for (const [name, envName] of Object.entries(KEY_INPUTS)) {
+    const v = input(name);
+    if (!v) continue;
+    env[envName] = v;
+    secrets.push(v);
+    console.log(`::add-mask::${v}`);
+  }
+  const token = input("github-token") || env.GITHUB_TOKEN || "";
+  if (!token) throw new Error("no GitHub token: set the github-token input");
+  secrets.push(token);
+  const log = (msg: string): void => console.log(redact(msg, ...secrets));
+
+  const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH ?? "", "utf8")) as EventPayload;
+  let prNumber = Number(input("pr-number")) || event.pull_request?.number;
+  let force = input("force") === "true";
+
+  if (!prNumber && event.issue?.pull_request && event.comment) {
+    // Comment trigger: only people with write access may spend the model budget on demand.
+    const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
+    if (!allowed || !/^\s*\/vigil\s+review\s*$/m.test(event.comment.body ?? "")) {
+      log("comment is not a /vigil review command from a collaborator; nothing to do");
+      return 0;
+    }
+    prNumber = event.issue.number;
+    force = true;
+  }
+  if (!prNumber) {
+    log("this event has no pull request; nothing to do");
+    return 0;
+  }
+
+  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
+  const outcome = await runOnPullRequest({
+    gh,
+    prNumber,
+    env,
+    serverUrl: (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, ""),
+    token,
+    sarifPath: input("sarif") || undefined,
+    force,
+    log,
+  });
+  if (outcome.status === "skipped") log(`skipped: ${outcome.reason}`);
+
+  const failOn = input("fail-on");
+  if (failOn && failOn !== "none") {
+    if (!SEVERITIES.includes(failOn as Severity)) throw new Error(`fail-on must be one of: none, ${SEVERITIES.join(", ")}`);
+    const limit = SEVERITIES.indexOf(failOn as Severity);
+    const blocking = outcome.findings.filter((f) => SEVERITIES.indexOf(f.severity) <= limit);
+    if (blocking.length > 0) {
+      console.log(`::error::${blocking.length} finding(s) at or above "${failOn}" severity`);
+      return 1;
+    }
+  }
+  return 0;
+}
+
+main().then(
+  (code) => process.exit(code),
+  (e: Error) => {
+    console.log(`::error::Vigil failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
+    process.exit(1);
+  },
+);

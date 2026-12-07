@@ -1,0 +1,305 @@
+import type { ProviderConfig } from "./config.ts";
+import { estimateTokens } from "./diff.ts";
+import type { ChatMessage, Usage } from "./types.ts";
+
+export class BudgetExceeded extends Error {}
+export class NoProviderAvailable extends Error {}
+
+export interface ChatRequest {
+  messages: ChatMessage[];
+  /** JSON schema for the reply; used natively where the provider supports it. */
+  schema?: { name: string; schema: object };
+  stage: "detect" | "verify";
+  maxOutputTokens?: number;
+}
+
+export interface ChatResponse {
+  text: string;
+  provider: string;
+  model: string;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+export interface Budget {
+  maxInputTokens: number;
+  maxOutputTokens: number;
+  maxCalls: number;
+  /** Total seconds the run may spend sleeping on rate limits. */
+  maxWaitSeconds: number;
+}
+
+type FetchFn = typeof fetch;
+
+export interface RouterDeps {
+  fetch?: FetchFn;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+  log?: (msg: string) => void;
+}
+
+interface ProviderState {
+  cfg: ProviderConfig;
+  key: string;
+  /** Timestamps and token counts of requests in the last minute. */
+  window: { at: number; tokens: number }[];
+  /** Do not use before this time (server said 429). */
+  blockedUntil: number;
+  /** Set after an auth failure or repeated errors; the provider is skipped for the rest of the run. */
+  dead: boolean;
+  failures: number;
+}
+
+const REQUEST_TIMEOUT_MS = 120_000;
+
+/**
+ * Sends chat requests to the first usable provider in the chain.
+ *
+ * Each provider has a client-side sliding-window limiter (requests and tokens
+ * per minute). A provider that is throttled, over its window, or failing is
+ * skipped in favour of the next one; if every provider is merely waiting, the
+ * router sleeps until the earliest is free, within the run's wait allowance.
+ * A run-wide budget caps input tokens, output tokens and call count no matter
+ * which providers serve them.
+ */
+export class Router {
+  readonly usage: Usage = { inputTokens: 0, outputTokens: 0, calls: 0 };
+  readonly perProvider = new Map<string, Usage>();
+  private states: ProviderState[];
+  private waitedMs = 0;
+  private fetch: FetchFn;
+  private sleep: (ms: number) => Promise<void>;
+  private now: () => number;
+  private log: (msg: string) => void;
+
+  private budget: Budget;
+
+  constructor(providers: ProviderConfig[], budget: Budget, env: NodeJS.ProcessEnv, deps: RouterDeps = {}) {
+    this.budget = budget;
+    this.states = providers.map((cfg) => ({
+      cfg,
+      key: cfg.apiKeyEnv ? (env[cfg.apiKeyEnv] ?? "") : "",
+      window: [],
+      blockedUntil: 0,
+      dead: false,
+      failures: 0,
+    }));
+    this.fetch = deps.fetch ?? fetch;
+    this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.now = deps.now ?? Date.now;
+    this.log = deps.log ?? (() => {});
+  }
+
+  get providerNames(): string[] {
+    return this.states.map((s) => s.cfg.name);
+  }
+
+  /** Largest prompt any live provider accepts; callers size their chunks to this. */
+  get maxInputTokens(): number {
+    const live = this.states.filter((s) => !s.dead);
+    return live.length ? Math.max(...live.map((s) => s.cfg.maxInputTokens)) : 0;
+  }
+
+  remainingInputTokens(): number {
+    return Math.max(0, this.budget.maxInputTokens - this.usage.inputTokens);
+  }
+
+  /** Milliseconds until this provider may take a request of `tokens`, or Infinity if it never can. */
+  private waitFor(s: ProviderState, tokens: number): number {
+    if (s.dead || tokens > s.cfg.maxInputTokens) return Infinity;
+    const now = this.now();
+    s.window = s.window.filter((w) => now - w.at < 60_000);
+    let wait = Math.max(0, s.blockedUntil - now);
+    if (s.window.length >= s.cfg.rpm) wait = Math.max(wait, s.window[0]!.at + 60_000 - now);
+    // A single request larger than the per-minute allowance can still go when the window is empty.
+    const used = s.window.reduce((n, w) => n + w.tokens, 0);
+    if (used > 0 && used + tokens > s.cfg.tpm) {
+      let free = used + tokens - s.cfg.tpm;
+      for (const w of s.window) {
+        free -= w.tokens;
+        if (free <= 0) {
+          wait = Math.max(wait, w.at + 60_000 - now);
+          break;
+        }
+      }
+    }
+    return wait;
+  }
+
+  async chat(req: ChatRequest): Promise<ChatResponse> {
+    const promptTokens = estimateTokens(req.messages.map((m) => m.content).join("\n"));
+    let lastError = "no provider configured";
+
+    for (;;) {
+      if (this.usage.calls >= this.budget.maxCalls) throw new BudgetExceeded(`call budget reached (${this.budget.maxCalls})`);
+      if (this.usage.inputTokens + promptTokens > this.budget.maxInputTokens)
+        throw new BudgetExceeded(`input token budget reached (${this.budget.maxInputTokens})`);
+      if (this.usage.outputTokens >= this.budget.maxOutputTokens)
+        throw new BudgetExceeded(`output token budget reached (${this.budget.maxOutputTokens})`);
+
+      const waits = this.states.map((s) => this.waitFor(s, promptTokens));
+      const ready = waits.findIndex((w) => w === 0);
+      if (ready === -1) {
+        const soonest = Math.min(...waits);
+        if (!Number.isFinite(soonest)) throw new NoProviderAvailable(`no provider can take this request: ${lastError}`);
+        if (this.waitedMs + soonest > this.budget.maxWaitSeconds * 1000)
+          throw new NoProviderAvailable(`rate limited beyond the ${this.budget.maxWaitSeconds}s wait allowance: ${lastError}`);
+        this.log(`all providers throttled; waiting ${Math.ceil(soonest / 1000)}s`);
+        this.waitedMs += soonest;
+        await this.sleep(soonest + 50);
+        continue;
+      }
+
+      const s = this.states[ready]!;
+      s.window.push({ at: this.now(), tokens: promptTokens });
+      this.usage.calls++;
+      try {
+        const res = await this.send(s, req);
+        s.failures = 0;
+        this.record(s.cfg.name, res.inputTokens || promptTokens, res.outputTokens);
+        return res;
+      } catch (e) {
+        const err = e as ProviderError;
+        lastError = `${s.cfg.name}: ${err.message}`;
+        this.log(`provider ${s.cfg.name} failed: ${err.message}`);
+        // The request was sent, so count its prompt against the budget even though it failed.
+        this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "auth") s.dead = true;
+        else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
+        else if (++s.failures >= 2) s.dead = true;
+        else s.blockedUntil = this.now() + 2_000;
+      }
+    }
+  }
+
+  private record(name: string, input: number, output: number): void {
+    this.usage.inputTokens += input;
+    this.usage.outputTokens += output;
+    const u = this.perProvider.get(name) ?? { inputTokens: 0, outputTokens: 0, calls: 0 };
+    u.inputTokens += input;
+    u.outputTokens += output;
+    u.calls++;
+    this.perProvider.set(name, u);
+  }
+
+  private async send(s: ProviderState, req: ChatRequest): Promise<ChatResponse> {
+    const { cfg } = s;
+    const model = req.stage === "verify" && cfg.verifyModel ? cfg.verifyModel : cfg.model;
+    const body: Record<string, unknown> = {
+      model,
+      messages: req.messages,
+      temperature: 0.1,
+      max_tokens: Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens),
+    };
+    if (req.schema && cfg.structured === "json_schema")
+      body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
+    else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
+
+    const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "vigil-review" };
+    if (s.key) headers.authorization = `Bearer ${s.key}`;
+
+    let res: Response;
+    try {
+      res = await this.fetch(`${cfg.baseUrl}/chat/completions`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        // A redirect could carry the key to another host.
+        redirect: "error",
+      });
+    } catch (e) {
+      throw new ProviderError("transient", `network error: ${(e as Error).message}`);
+    }
+
+    if (res.status === 429) {
+      throw new ProviderError("rate", "rate limited (429)", retryAfterMs(res.headers));
+    }
+    if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
+    const text = await res.text();
+    if (!res.ok) {
+      // Error bodies can echo the request; keep a short, key-free excerpt.
+      throw new ProviderError(res.status >= 500 ? "transient" : "fatal", `HTTP ${res.status}: ${redact(text, s.key).slice(0, 200)}`);
+    }
+
+    let json: {
+      choices?: { message?: { content?: string | null }; finish_reason?: string }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    try {
+      json = JSON.parse(text);
+    } catch {
+      throw new ProviderError("transient", "response was not JSON");
+    }
+    const content = json.choices?.[0]?.message?.content;
+    if (typeof content !== "string" || !content.trim()) throw new ProviderError("transient", "empty completion");
+    return {
+      text: content,
+      provider: cfg.name,
+      model,
+      inputTokens: json.usage?.prompt_tokens ?? 0,
+      outputTokens: json.usage?.completion_tokens ?? estimateTokens(content),
+    };
+  }
+}
+
+class ProviderError extends Error {
+  readonly kind: "rate" | "auth" | "transient" | "fatal";
+  readonly retryAfterMs?: number;
+
+  constructor(kind: "rate" | "auth" | "transient" | "fatal", message: string, retryAfterMs?: number) {
+    super(message);
+    this.kind = kind;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+function retryAfterMs(h: Headers): number | undefined {
+  const raw = h.get("retry-after");
+  if (!raw) return undefined;
+  const secs = Number(raw);
+  if (Number.isFinite(secs)) return Math.max(0, secs * 1000);
+  const date = Date.parse(raw);
+  return Number.isNaN(date) ? undefined : Math.max(0, date - Date.now());
+}
+
+export function redact(text: string, ...secrets: string[]): string {
+  let out = text;
+  for (const s of secrets) if (s && s.length >= 6) out = out.split(s).join("[redacted]");
+  return out;
+}
+
+/**
+ * Pulls the first JSON object out of a model reply. Models wrap JSON in code
+ * fences or add a sentence before it even when told not to.
+ */
+export function extractJson(text: string): unknown {
+  const cleaned = text.replace(/<think>[\s\S]*?<\/think>/g, "");
+  try {
+    return JSON.parse(cleaned);
+  } catch {
+    /* fall through to scanning */
+  }
+  for (let start = cleaned.indexOf("{"); start !== -1; start = cleaned.indexOf("{", start + 1)) {
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < cleaned.length; i++) {
+      const c = cleaned[i]!;
+      if (inStr) {
+        if (esc) esc = false;
+        else if (c === "\\") esc = true;
+        else if (c === '"') inStr = false;
+      } else if (c === '"') inStr = true;
+      else if (c === "{") depth++;
+      else if (c === "}" && --depth === 0) {
+        try {
+          return JSON.parse(cleaned.slice(start, i + 1));
+        } catch {
+          break;
+        }
+      }
+    }
+  }
+  return undefined;
+}

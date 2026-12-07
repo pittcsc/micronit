@@ -1,0 +1,7 @@
+node_modules/
+.env
+.env.*
+bench/.cache/
+bench/results/*.jsonl
+.DS_Store
+.claude/

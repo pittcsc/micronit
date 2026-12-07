@@ -1,0 +1,73 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ConfigError, defaultConfig, makeIgnore, parseConfig, resolveProviders } from "../src/config.ts";
+
+test("empty config gives defaults", () => {
+  assert.deepEqual(parseConfig(undefined), defaultConfig());
+  assert.deepEqual(parseConfig("# only a comment\n"), defaultConfig());
+});
+
+test("parses a full config", () => {
+  const cfg = parseConfig(`
+instructions: |
+  Handlers under api/ must call requireRole.
+paths:
+  ignore: ["docs/**"]
+review:
+  min_severity: high
+  min_confidence: 0.8
+  max_comments: 3
+  categories: [security, authorization]
+providers:
+  - groq
+  - name: local
+    base_url: http://localhost:8080/v1
+    model: qwen
+    api_key_env: ""
+limits:
+  max_calls_per_run: 5
+static:
+  disable_rules: [xss]
+`);
+  assert.match(cfg.instructions, /requireRole/);
+  assert.equal(cfg.minSeverity, "high");
+  assert.equal(cfg.maxComments, 3);
+  assert.deepEqual(cfg.categories, ["security", "authorization"]);
+  assert.deepEqual(cfg.providers.map((p) => p.name), ["groq", "local"]);
+  assert.equal(cfg.limits.maxCallsPerRun, 5);
+  assert.ok(cfg.ignore.includes("docs/**") && cfg.ignore.includes("**/node_modules/**"));
+});
+
+test("rejects typos, bad values and unsafe provider URLs", () => {
+  const bad = [
+    "reveiw: {}",
+    "review: { min_severity: urgent }",
+    "review: { min_confidence: 7 }",
+    "review: { categories: [style] }",
+    "providers: [nope]",
+    "providers: [{ name: x, base_url: 'http://evil.example/v1', model: m }]",
+    "providers: [{ name: x, model: m }]",
+    "limits: { max_calls_per_run: -1 }",
+    "instructions: [a, b]",
+    "review: [1]",
+    ": : :",
+  ];
+  for (const text of bad) assert.throws(() => parseConfig(text), ConfigError, text);
+});
+
+test("providers resolve from whichever keys are present, in preference order", () => {
+  const cfg = defaultConfig();
+  assert.deepEqual(resolveProviders(cfg, {}), []);
+  assert.deepEqual(resolveProviders(cfg, { GROQ_API_KEY: "g", GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini", "groq"]);
+  assert.deepEqual(resolveProviders(cfg, { VIGIL_OLLAMA: "1" }).map((p) => p.name), ["ollama"]);
+  assert.equal(resolveProviders(cfg, { GROQ_API_KEY: "g", VIGIL_GROQ_MODEL: "other" })[0]!.model, "other");
+  // An explicit list keeps its order and drops entries whose key is missing.
+  const explicit = parseConfig("providers: [groq, gemini]");
+  assert.deepEqual(resolveProviders(explicit, { GEMINI_API_KEY: "k" }).map((p) => p.name), ["gemini"]);
+});
+
+test("ignore globs", () => {
+  const ignored = makeIgnore(["**/node_modules/**", "**/*.lock", "docs/**", "src/*.gen.ts"]);
+  for (const p of ["node_modules/a/b.js", "web/node_modules/x.js", "yarn.lock", "a/b/Cargo.lock", "docs/a/b.md", "src/api.gen.ts"]) assert.ok(ignored(p), p);
+  for (const p of ["src/a.ts", "src/deep/api.gen.ts", "mydocs/a.md", "lockfile.ts"]) assert.ok(!ignored(p), p);
+});

@@ -1,0 +1,151 @@
+import { createHash } from "node:crypto";
+import type { ReviewComment, ReviewThread } from "./github.ts";
+import type { DiffFile, Finding, Usage } from "./types.ts";
+
+/**
+ * Comment formatting and cross-run state.
+ *
+ * There is no server, so state lives in the pull request itself: each inline
+ * comment carries a hidden fingerprint, and the single summary comment carries
+ * the last reviewed commit and the tokens spent so far. Markers are only read
+ * from comments written by the reviewer's own account; anyone can type an HTML
+ * comment, so a marker by another author means nothing.
+ */
+
+const FINDING_MARK = /<!-- vigil:f v1 ([0-9a-f]{16}) -->/;
+const SUMMARY_MARK = /<!-- vigil:summary v1 ([A-Za-z0-9+/=]+) -->/;
+
+export interface RunState {
+  sha: string;
+  /** Input plus output tokens spent on this PR across all runs. */
+  tokens: number;
+  runs: number;
+}
+
+/**
+ * Identity of a finding that survives line shifts and rewording: the file, the
+ * category and the text of the anchored line. The title is left out because the
+ * model phrases the same defect differently on every run.
+ */
+export function fingerprint(f: Finding, files: Map<string, DiffFile>): string {
+  let anchor = "";
+  const file = files.get(f.file);
+  if (file) for (const h of file.hunks) for (const l of h.lines) if (l.newLine === f.line) anchor = l.text;
+  return createHash("sha256")
+    .update(`${f.file}\0${f.rule ?? f.category}\0${anchor.replace(/\s+/g, "")}`)
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/**
+ * Makes model-written text safe to post. The model may have been steered by
+ * text in the PR, so its output must not be able to ping people, load remote
+ * images (which leak the viewer's IP and can smuggle data out in the URL),
+ * present links with misleading labels, or inject raw HTML or our own markers.
+ */
+export function sanitize(text: string, maxLen: number): string {
+  let out = text
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, "")
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/<\/?[a-zA-Z][^>]*>/g, "")
+    .replace(/\bhttps?:\/\/\S+/g, (u) => `\`${u.replace(/`/g, "")}\``)
+    .replace(/(^|[^\w`])@(?=[A-Za-z0-9])/g, "$1@​")
+    .replace(/(^|\s)#(?=\d)/g, "$1#​");
+  if (out.length > maxLen) out = `${out.slice(0, maxLen).trimEnd()}…`;
+  return out.trim();
+}
+
+const SEVERITY_LABEL: Record<Finding["severity"], string> = { critical: "Critical", high: "High", medium: "Medium", low: "Low" };
+
+export function formatComment(f: Finding, files: Map<string, DiffFile>): ReviewComment {
+  const parts = [`**${SEVERITY_LABEL[f.severity]} · ${f.category}** — ${sanitize(f.title, 200)}`, sanitize(f.body, 1800)];
+  if (f.suggestion !== undefined) {
+    // A longer fence than anything inside keeps the suggestion from closing its own block.
+    const longest = Math.max(2, ...[...f.suggestion.matchAll(/`+/g)].map((m) => m[0].length));
+    const fence = "`".repeat(longest + 1);
+    parts.push(`${fence}suggestion\n${f.suggestion.replace(/<!--/g, "<​!--")}\n${fence}`);
+  }
+  if (f.source === "static") parts.push(`<sub>Deterministic check \`${f.rule}\`</sub>`);
+  parts.push(`<!-- vigil:f v1 ${fingerprint(f, files)} -->`);
+  const c: ReviewComment = { path: f.file, line: f.line, side: "RIGHT", body: parts.join("\n\n") };
+  if (f.startLine < f.line) {
+    c.start_line = f.startLine;
+    c.start_side = "RIGHT";
+  }
+  return c;
+}
+
+export function findingMark(body: string): string | undefined {
+  return FINDING_MARK.exec(body)?.[1];
+}
+
+/** Threads this reviewer opened earlier. */
+export function ownThreads(threads: ReviewThread[], self: string): ReviewThread[] {
+  return threads.filter((t) => t.author === self && FINDING_MARK.test(t.body));
+}
+
+/** Drops findings that an earlier run already raised, whether or not that thread is still open. */
+export function withoutDuplicates(findings: Finding[], own: ReviewThread[], files: Map<string, DiffFile>): Finding[] {
+  const marks = new Set(own.map((t) => findingMark(t.body)));
+  return findings.filter((f) => {
+    if (marks.has(fingerprint(f, files))) return false;
+    // Same place, different wording: an open thread already covers these lines.
+    return !own.some((t) => t.path === f.file && t.line !== null && !t.isResolved && Math.abs(t.line - f.line) <= 2);
+  });
+}
+
+export function readState(body: string): RunState | undefined {
+  const m = SUMMARY_MARK.exec(body);
+  if (!m) return undefined;
+  try {
+    const s = JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8")) as Partial<RunState>;
+    if (typeof s.sha !== "string" || !/^[0-9a-f]{40}$/.test(s.sha)) return undefined;
+    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0 };
+  } catch {
+    return undefined;
+  }
+}
+
+export interface SummaryInput {
+  state: RunState;
+  posted: number;
+  openEarlier: number;
+  resolved: number;
+  /** Findings that could not be placed inline. */
+  unplaced: Finding[];
+  /** Verified findings beyond the comment cap. */
+  overflow: Finding[];
+  filesReviewed: number;
+  filesSkipped: string[];
+  incomplete?: string;
+  usage: Usage;
+  providers: string[];
+  incremental: boolean;
+}
+
+export function formatSummary(i: SummaryInput): string {
+  const lines: string[] = ["### Vigil review"];
+  const sha = i.state.sha.slice(0, 7);
+  if (i.posted === 0 && i.unplaced.length === 0) {
+    lines.push(i.openEarlier > 0 ? `No new findings at \`${sha}\`. ${i.openEarlier} earlier finding${i.openEarlier === 1 ? " is" : "s are"} still open.` : `No findings at \`${sha}\`.`);
+  } else {
+    const n = i.posted + i.unplaced.length;
+    lines.push(`${n} ${i.incremental ? "new " : ""}finding${n === 1 ? "" : "s"} at \`${sha}\`${i.openEarlier ? `; ${i.openEarlier} earlier still open` : ""}.`);
+  }
+  if (i.resolved > 0) lines.push(`Resolved ${i.resolved} earlier thread${i.resolved === 1 ? "" : "s"} that the new commits addressed.`);
+  const listed = [...i.unplaced, ...i.overflow];
+  if (listed.length) {
+    lines.push("", i.unplaced.length ? "Not shown inline:" : "Further findings (over the inline comment limit):");
+    for (const f of listed.slice(0, 15)) lines.push(`- \`${f.file.replace(/`/g, "")}:${f.line}\` **${SEVERITY_LABEL[f.severity]} · ${f.category}** — ${sanitize(f.title, 200)}`);
+  }
+  if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
+  if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", …" : ""}`);
+  const tokens = i.usage.inputTokens + i.usage.outputTokens;
+  lines.push(
+    "",
+    `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} · ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} · ${tokens.toLocaleString("en-US")} tokens${i.providers.length ? ` · ${i.providers.join(", ")}` : ""}</sub>`,
+    `<!-- vigil:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`,
+  );
+  return lines.join("\n");
+}

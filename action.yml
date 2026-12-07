@@ -1,0 +1,33 @@
+name: Vigil Review
+description: AI pull request review on free-tier or local models. Finds real bugs, verifies each one, posts inline comments.
+author: Vigil contributors
+branding:
+  icon: eye
+  color: gray-dark
+inputs:
+  github-token:
+    description: Token used to read the pull request and post the review.
+    default: ${{ github.token }}
+  gemini-api-key:
+    description: Google AI Studio key (free tier).
+  cerebras-api-key:
+    description: Cerebras Inference key (free tier).
+  groq-api-key:
+    description: Groq key (free tier).
+  openrouter-api-key:
+    description: OpenRouter key (for ":free" models).
+  llm-api-key:
+    description: Key for a custom OpenAI-compatible provider declared in .vigil.yml with api_key_env VIGIL_LLM_API_KEY.
+  sarif:
+    description: Path to a SARIF file from an earlier analyzer step. Results on added lines are verified and posted with the review.
+  fail-on:
+    description: Fail the check when a finding of this severity or higher is reported (none, low, medium, high, critical).
+    default: none
+  pr-number:
+    description: Pull request number, for events that do not carry one.
+  force:
+    description: Review even if the head commit was already reviewed.
+    default: "false"
+runs:
+  using: node24
+  main: dist/action.js
