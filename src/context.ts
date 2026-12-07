@@ -369,6 +369,55 @@ export class ContextRetriever {
     return { text: numbered(lines, start, end), start, end };
   }
 
+  /**
+   * Verifier tool: the definition of an identifier plus where it is used.
+   * The query is matched as a fixed whole word, so it cannot act as a pattern.
+   */
+  async search(query: string, allFiles: DiffFile[], maxTokens: number): Promise<string> {
+    const name = query.trim().split(/[.\s(]/).filter(Boolean).pop() ?? "";
+    if (!/^[A-Za-z_$][\w$]{1,79}$/.test(name)) return `search "${query.slice(0, 40)}": not an identifier`;
+    const defs = (await this.index(allFiles)).get(name) ?? [];
+    const out: string[] = [];
+    let used = 0;
+    for (const def of defs.slice(0, 3)) {
+      const dl = await this.lines(def.path);
+      if (!dl) continue;
+      const end = Math.min(blockEnd(dl, def.line, 60), def.line + 59);
+      const text = `--- ${def.path}:${def.line}-${end} (definition of ${name})\n${numbered(dl, def.line, end)}`;
+      if (used + estimateTokens(text) > maxTokens * 0.75) break;
+      used += estimateTokens(text);
+      out.push(text);
+    }
+    const hits = (await this.repo.grep(this.headRef, name, [], 40)).filter((h) => !defs.some((d) => d.path === h.path && d.line === h.line));
+    if (hits.length) {
+      const uses = hits.slice(0, 15).map((h) => `${h.path}:${h.line}: ${h.text.trim().slice(0, 160)}`);
+      const text = `--- uses of ${name}${hits.length >= 40 ? " (first of many)" : ""}\n${uses.join("\n")}`;
+      if (used + estimateTokens(text) <= maxTokens) out.push(text);
+    }
+    return out.length ? out.join("\n\n") : `search "${name}": no definition or use found`;
+  }
+
+  /** Verifier tool: a file region. Paths are read from the commit's tree, so "../" cannot leave it. */
+  async read(path: string, line: number, maxTokens: number): Promise<string> {
+    const clean = path.trim().replace(/^\.?\//, "");
+    const lines = await this.lines(clean);
+    if (!lines) return `read "${clean.slice(0, 120)}": no such file`;
+    const at = Number.isInteger(line) && line > 0 ? Math.min(line, lines.length) : 1;
+    let before = 40;
+    let after = 40;
+    let start = Math.max(1, at - before);
+    let end = Math.min(lines.length, at + after);
+    let text = numbered(lines, start, end);
+    while (estimateTokens(text) > maxTokens && after > 5) {
+      before = Math.floor(before / 2);
+      after = Math.floor(after / 2);
+      start = Math.max(1, at - before);
+      end = Math.min(lines.length, at + after);
+      text = numbered(lines, start, end);
+    }
+    return `--- ${clean}:${start}-${end}\n${text}`;
+  }
+
   /** Definitions for symbols named in free text (a finding), for the verifier. */
   async lookup(names: string[], nearPath: string, maxTokens: number, allFiles: DiffFile[]): Promise<Snippet[]> {
     const defs = await this.index(allFiles);

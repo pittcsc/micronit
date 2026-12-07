@@ -60,6 +60,8 @@ export interface Finding {
   /** 0..1, set by the verifier (static findings carry their own). */
   confidence: number;
   source: "llm" | "static";
+  /** Decision-model probability that the finding is real, when one was asked. */
+  screen?: number;
   /** Rule id for static findings. */
   rule?: string;
 }

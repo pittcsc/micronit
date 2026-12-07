@@ -163,6 +163,8 @@ Rules for the fields:
 }
 
 export interface VerifyInput {
+  /** Rounds of extra lookups the verifier may still ask for. */
+  lookups: number;
   fence: Fence;
   instructions: string;
   finding: Finding;
@@ -192,7 +194,17 @@ Do not confirm a claim because it sounds plausible. Do not reject one because th
 Respond with a single JSON object and nothing else:
 {"reasoning":"2-5 sentences tracing the code","verdict":"confirmed|rejected|uncertain","confidence":0.0-1.0,"evidence":"one line of code copied exactly from the current file that the defect hinges on, or empty if rejected"}
 
-confidence is your probability that a maintainer who knows this codebase would agree this is a real defect worth fixing before merge.`;
+confidence is your probability that a maintainer who knows this codebase would agree this is a real defect worth fixing before merge.${
+    i.lookups > 0
+      ? `
+
+If, and only if, the verdict depends on code you have not been shown (what a called function does, who calls a changed function, how a value is validated upstream), you may ask for it instead of answering. Respond with:
+{"need":[{"tool":"search","query":"identifierName"},{"tool":"read","path":"path/to/file","line":120}]}
+- "search" returns the definition of an identifier and the places it is used.
+- "read" returns about 80 lines of a file around a line.
+At most 3 requests per round, and at most ${i.lookups} round${i.lookups === 1 ? "" : "s"}. Follow the chain: if what you get back calls something else that matters, ask for that next. When you have enough, give the verdict. Do not ask for what is already shown.`
+      : ""
+  }`;
 
   const parts: string[] = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers)\n${i.instructions.trim()}`);
@@ -239,4 +251,14 @@ Respond with a single JSON object and nothing else:
       content: `## Earlier finding\n${i.fence.wrap("claim", i.claim.slice(0, 2000))}\n\n## Current code of ${safePath(i.path)}\n${i.fence.wrap("code", i.window)}\n\nReturn only the JSON object.`,
     },
   ];
+}
+
+/** Follow-up turn carrying the results of the verifier's lookups. */
+export function lookupResultMessage(fence: Fence, results: string, roundsLeft: number): ChatMessage {
+  return {
+    role: "user",
+    content: `## Lookup results\n${fence.wrap("lookup", results || "(nothing found)")}\n\n${
+      roundsLeft > 0 ? "Give the verdict now, or ask for more if the answer still depends on unseen code." : "No more lookups are available. Give the verdict now with the JSON verdict object."
+    }`,
+  };
 }

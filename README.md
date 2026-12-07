@@ -1,66 +1,97 @@
-# Vigil
+# Micronit
 
-AI pull request review that runs entirely inside GitHub Actions on free-tier or local models. No server, no database, no paid infrastructure.
+Micronit reviews pull requests. It runs in GitHub Actions. It uses free model APIs or a local model. It does not need a server or a database.
 
-Vigil reads the diff and the code around it, looks for real defects, checks each suspected defect against the current code in a second independent pass, and posts only what survives as inline review comments.
+## What it does
 
-- **Finds bugs, not style.** Security holes, missing authorization, logic errors, races, regressions, data-integrity and edge-case defects. No naming, formatting or "consider refactoring" comments.
-- **Two stages.** A detection pass proposes candidates; a separate verification pass per candidate must confirm it against the file, quote the line it hinges on, and clear a confidence threshold.
-- **Codebase-aware.** For each changed file it retrieves the full body of touched functions, definitions of the symbols the change uses, call sites of functions the change modifies, and the file outline. Git only; no vector database.
-- **Deterministic checks alongside the model.** Committed secrets, merge-conflict markers, focused tests and workflow script injection are reported directly. Pattern matches that need judgement (SQL built by interpolation, disabled TLS verification, unverified JWTs, and others) and SARIF from any analyzer are sent through verification first.
-- **Quiet on later pushes.** Only files changed since the last review are searched again, findings already raised are never repeated, and threads are resolved once the code is fixed.
-- **Bounded.** Token, call and wait budgets per run, a token cap per pull request, and client-side rate limiting with fallback across providers.
+1. Micronit reads the diff of the pull request.
+2. It reads related code from the repository: the full functions that the diff changes, the definitions of the symbols that the diff uses, and the callers of the functions that the diff changes.
+3. A first model call lists possible defects.
+4. A second model call checks each possible defect against the current file. This call must quote the line that has the defect.
+5. Micronit posts the defects that pass the check as inline review comments.
+
+Micronit reports these types of defect:
+
+- Security defects
+- Missing authorization checks
+- Logic errors
+- Race conditions
+- Regressions
+- Data integrity defects
+- Missing edge cases
+- Large performance problems
+
+Micronit does not report style, naming, formatting, or refactoring ideas.
+
+Micronit also runs fixed checks that do not use a model. These checks find committed secrets, merge conflict markers, focused tests (`it.only`), and script injection in workflow files.
 
 ## Install
 
-1. Get one free model key. [Google AI Studio](https://aistudio.google.com/apikey) is the default; Cerebras, Groq and OpenRouter free tiers also work, and any combination gives automatic fallback.
-2. Add it as a repository secret named `GEMINI_API_KEY` (Settings → Secrets and variables → Actions).
-3. Add `.github/workflows/vigil.yml` to your default branch:
+1. Get a free API key from [Google AI Studio](https://aistudio.google.com/apikey).
+2. In the repository, open **Settings → Secrets and variables → Actions**. Add a secret with the name `GEMINI_API_KEY`.
+3. Add the file `.github/workflows/micronit.yml`:
 
 ```yaml
-name: Vigil review
+name: Micronit review
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
   pull-requests: write
 concurrency:
-  group: vigil-${{ github.event.pull_request.number }}
+  group: micronit-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
   review:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: pittcsc/vigil@main   # pin to a commit SHA in production
+      - uses: pittcsc/micronit@main
         with:
           gemini-api-key: ${{ secrets.GEMINI_API_KEY }}
 ```
 
-That is the whole setup. There is no checkout step and nothing to install: the action fetches what it needs itself.
+The workflow does not need a checkout step. Micronit gets the commits itself.
 
-To review on demand, add an `issue_comment` trigger (`types: [created]`) to the same workflow; a collaborator can then comment `/vigil review` on a pull request.
+For production use, replace `@main` with a commit SHA.
+
+### Optional settings
+
+- **Resolve threads.** Set `contents: write` in `permissions`. Micronit then resolves a thread when a later commit corrects the defect. With `contents: read`, GitHub does not let the workflow resolve threads. Micronit then adds one reply that says the defect is corrected.
+- **Review on request.** Add an `issue_comment` trigger with `types: [created]`. A collaborator can then write the comment `/micronit review` on a pull request.
+
+### Pull requests from forks
+
+GitHub does not give secrets to pull requests from forks. The token is also read-only. In this condition, Micronit runs only the fixed checks. It shows the results as annotations on the changed lines. It does not post comments.
+
+To get full reviews for forks, use the two workflow files in [`examples/workflow-forks.yml`](examples/workflow-forks.yml).
+
+Do not use `pull_request_target` unless it is necessary. Since December 2026, GitHub blocks this event on public repositories. An administrator must add an Actions policy to permit it.
 
 ### Action inputs
 
-| Input | Purpose |
+| Input | Function |
 |---|---|
-| `gemini-api-key`, `cerebras-api-key`, `groq-api-key`, `openrouter-api-key` | Provider keys. Any that are set are used, in that order. |
-| `llm-api-key` | Key for a custom OpenAI-compatible provider declared in `.vigil.yml`. |
-| `sarif` | Path to a SARIF file from an earlier step (Semgrep, CodeQL, gosec…). Results on added lines are verified, then posted. |
-| `fail-on` | Fail the check at this severity or above (`none` by default). |
-| `github-token` | Defaults to the workflow token. |
-| `force`, `pr-number` | Re-review an already reviewed commit; review a specific pull request from another event. |
+| `gemini-api-key` | Key for Google Gemini. |
+| `cerebras-api-key` | Key for Cerebras. |
+| `groq-api-key` | Key for Groq. |
+| `openrouter-api-key` | Key for OpenRouter. |
+| `llm-api-key` | Key for a custom provider that you set in `.micronit.yml`. |
+| `sarif` | Path to a SARIF file from a different analyzer. Micronit checks the results that are on added lines. |
+| `fail-on` | The job fails if a finding has this severity or a higher severity. The default is `none`. |
+| `github-token` | The default is the workflow token. |
+| `force` | Set to `true` to review a commit again. |
+| `pr-number` | The pull request number, for events that do not include it. |
 
-## Configure
+## Configuration
 
-Everything is optional. Put a `.vigil.yml` in the repository root; see [`examples/vigil.yml`](examples/vigil.yml) for every key with its default.
+All settings are optional. Put a file with the name `.micronit.yml` in the root of the repository. The file [`examples/micronit.yml`](examples/micronit.yml) shows each setting and its default value.
 
 ```yaml
 instructions: |
-  - Every handler under api/ must call requireRole before touching the database.
-  - Money is integer cents. Flag floating-point arithmetic on amounts.
+  - Each handler in api/ must call requireRole before it uses the database.
+  - Amounts of money are integer cents.
 review:
   min_severity: medium
   min_confidence: 0.7
@@ -69,119 +100,116 @@ paths:
   ignore: ["docs/**"]
 ```
 
-`instructions` is where the review gets specific to your codebase. State invariants a newcomer would not know; both stages receive them.
+Use `instructions` to give the rules of your codebase. Both model calls get this text.
 
-The file is read from the **base branch**. A pull request cannot change its own review rules, provider list or budgets. Unknown keys are errors, so a typo fails loudly instead of doing nothing.
+Micronit reads the file from the base branch. A pull request cannot change the rules for its own review.
+
+An unknown key is an error. Thus, a spelling error does not go unseen.
 
 ### Providers
 
 | Provider | Secret | Default model | Notes |
 |---|---|---|---|
-| Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | Largest context. Google may use free-tier prompts to improve its products; prefer another provider for private code. |
-| Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | 5 requests/minute on the free tier. |
-| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | Small per-minute token allowance, so diffs are split into small chunks. |
-| OpenRouter | `OPENROUTER_API_KEY` | `recursive/flint-v1.1:free` | 50 requests/day unless the account has ever bought credits. |
-| Ollama | none (`VIGIL_OLLAMA=1`) | `qwen2.5-coder:7b` | Self-hosted runner or local CLI. Small models miss most non-obvious bugs. |
-| Any OpenAI-compatible endpoint | your choice | your choice | Declare under `providers:` in `.vigil.yml`. |
+| Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | Google can use free-tier data to improve its products. Use a different provider for private code. |
+| Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | The free tier permits 5 requests each minute. |
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits few tokens each minute. Micronit sends small parts of the diff. |
+| OpenRouter | `OPENROUTER_API_KEY` | `recursive/flint-v1.1:free` | The free tier permits 50 requests each day. |
+| Ollama | None. Set `MICRONIT_OLLAMA=1`. | `qwen2.5-coder:7b` | For self-hosted runners and local use. Small models find fewer defects. |
+| Custom | Your selection | Your selection | Any endpoint that is compatible with the OpenAI chat API. Set it in `.micronit.yml`. |
 
-Free-tier limits and model names change often. Every preset field (`model`, `rpm`, `tpm`, `max_input_tokens`, …) can be overridden in `.vigil.yml`, and a model can be swapped without a config file by setting `VIGIL_<PROVIDER>_MODEL` in the job's `env`.
+If you set more than one key, Micronit uses the providers in the sequence of the table. If a provider is rate limited or fails, Micronit uses the subsequent provider.
 
-GitHub Models, which used to allow keyless inference with the workflow token, was retired in July 2026. There is currently no hosted model that works with `GITHUB_TOKEN` alone, which is why one key is required.
+Free-tier limits and model names change frequently. You can change each preset value in `.micronit.yml`. You can also set `MICRONIT_<PROVIDER>_MODEL` in the `env` of the job.
 
-## How it works
+GitHub Models stopped operation in July 2026. No hosted model operates with only the workflow token. Thus, one key is necessary.
 
-```
-pull request event
-  │
-  ├─ fetch head + merge-base commits into a bare repo (read-only, nothing checked out)
-  ├─ load .vigil.yml from the base branch
-  ├─ parse the diff; drop ignored paths
-  │
-  ├─ stage 0  deterministic checks on added lines ──────────────► direct findings
-  │                                           └─ pattern hints ─┐
-  ├─ context  per file: enclosing functions, definitions,       │
-  │           callers, outline (one `git grep` index)           │
-  ├─ stage 1  detection, chunked to the provider's window ──► candidates
-  │           each candidate must quote a line that exists in the diff
-  ├─ stage 2  verification, one candidate per call, against the current file
-  │           must return "confirmed", evidence found in the file, confidence ≥ threshold
-  │
-  ├─ drop findings already raised on this pull request
-  ├─ post one review with inline comments; update the summary comment
-  └─ resolve earlier threads whose code was changed and no longer has the defect
-```
+## Security
 
-Design choices that matter for accuracy:
+Micronit assumes that the author of a pull request can be hostile.
 
-- **Quotes over line numbers.** Models miscount lines far more often than they misquote code. Each candidate carries the line it is about; Vigil anchors the comment to where that text actually is, and drops the candidate when the text is nowhere in the diff.
-- **Verification sees different input from detection.** The verifier gets the claim, the whole region of the current file, and the definitions of the identifiers the claim names, and is told most claims are wrong. A confirmation whose evidence line is not in the file is downgraded.
-- **Static hints never post directly** unless the rule is exact (a credential format, a conflict marker). Raw analyzer output is known to lower review precision; verified analyzer output does not.
-- **State lives in the pull request.** Each comment carries a hidden fingerprint (file, category, anchored line text), and the summary comment carries the last reviewed commit and tokens spent. Only markers on comments written by the workflow's own account are trusted.
+- Micronit does not run or check out code from the pull request. It fetches the commits into a bare repository. It reads them with `git show`, `git grep`, and `git diff`.
+- The job needs only `contents: read` and `pull-requests: write`.
+- The model does not get the token or the API keys.
+- Micronit puts all repository content between tags that contain a random value. The prompt tells the model that this content is data.
+- The model has no tools. Its output is JSON. Micronit examines each field before it uses the output.
+- A fixed check finds text in the diff that gives instructions to an AI reviewer. The model cannot change the result of this check.
+- Micronit removes user mentions, links, images, and HTML from model text before it posts the text.
+- Micronit hides secrets in the diff before it sends the diff to a provider.
+- A custom provider URL must use HTTPS. HTTP is permitted only for localhost. Requests do not follow redirects.
 
-## Security model
+## Limits
 
-Vigil runs under `pull_request_target`, which has secrets available for fork pull requests. The design assumes the pull request author is hostile.
-
-- **No pull request code is ever executed or checked out.** Commits are fetched into a bare repository in a temp directory and read with `git show` / `git grep` / `git diff`, with hooks, external diff drivers and textconv disabled. There is no `npm install`, no build, no test run.
-- **Minimal token.** `contents: read` and `pull-requests: write`. The model never sees the token or any key.
-- **Prompt injection.** All repository and pull request content is wrapped in tags carrying a per-run random nonce, and the model is told that content inside is data. More importantly, the model has no tools: its only output is JSON that is validated field by field. The worst a successful injection can do is add or suppress a finding. Text addressed to an AI reviewer in added lines is flagged by a deterministic rule that the model cannot influence.
-- **Output is sanitized before posting.** Model-written text cannot mention users, reference issues, embed images or links (a classic exfiltration path), inject HTML, or forge Vigil's own state markers.
-- **Secrets in diffs are masked** before any text is sent to a model provider, and reported by a deterministic rule that never echoes the value.
-- **Configuration is trusted at the level of the base branch.** Whoever can push there can already edit workflows. Custom provider URLs must be HTTPS (plain HTTP is allowed for localhost only), and requests never follow redirects, so a key cannot be bounced to another host.
-
-## Cost control
-
-| Limit | Default | Effect when reached |
+| Setting | Default | Result when the limit is reached |
 |---|---|---|
-| `max_input_tokens_per_run` | 400,000 | Run stops; verified findings so far are posted and the summary says the review is partial. |
-| `max_output_tokens_per_run` | 40,000 | Same. |
-| `max_calls_per_run` | 40 | Same. |
-| `max_tokens_per_pr` | 3,000,000 | Later runs on that pull request do deterministic checks only. |
-| `max_candidates` | 15 | Only the most severe candidates are verified. |
-| `max_wait_seconds` | 240 | Run stops waiting on rate limits and reports a partial review. |
-| per-provider `rpm` / `tpm` | preset | Requests are spaced out client-side; a throttled provider is skipped for the next in the chain. |
+| `max_input_tokens_per_run` | 400,000 | The run stops. Micronit posts the checked findings and says that the review is not complete. |
+| `max_output_tokens_per_run` | 40,000 | Same as above. |
+| `max_calls_per_run` | 40 | Same as above. |
+| `max_tokens_per_pr` | 3,000,000 | Subsequent runs on the pull request do only the fixed checks. |
+| `max_candidates` | 15 | Micronit checks only the most severe possible defects. |
+| `max_wait_seconds` | 240 | The run stops waiting for rate limits. |
 
-Candidates that could not be verified are never posted. On free tiers the cost is $0; the limits exist so that pointing Vigil at a paid endpoint cannot produce a surprise.
+Micronit does not post a possible defect that the second model call did not check.
 
-## Run locally
+## Subsequent commits
+
+- Micronit examines only the files that changed after the last review.
+- Micronit does not post a finding again.
+- Micronit closes a thread when a later commit corrects the defect.
+
+Micronit keeps its state in the pull request. Each comment contains a hidden mark. The summary comment contains the last reviewed commit and the token count. Micronit uses only the marks in its own comments.
+
+## Local use
 
 ```sh
 npm ci && npm run build
-GEMINI_API_KEY=... node dist/cli.js review --base main --verbose --show-rejected
+GEMINI_API_KEY=... node dist/cli.js review --base main --verbose
 ```
 
-The CLI runs the same pipeline on committed changes of the current branch and prints findings instead of posting them. `VIGIL_OLLAMA=1 VIGIL_OLLAMA_MODEL=<model>` uses a local Ollama instead of a hosted key.
+The command reviews the committed changes on the current branch. It prints the findings. It does not post them.
+
+To use a local Ollama model, set `MICRONIT_OLLAMA=1` and `MICRONIT_OLLAMA_MODEL=<model>`.
 
 ## Benchmark
 
-See [docs/BENCHMARK.md](docs/BENCHMARK.md) for the method, the measured results and what was changed because of them.
+The directory `bench/` contains the benchmark runner and two suites:
+
+- `local`: 18 small pull requests. 10 contain a known defect. 8 are correct.
+- `martian`: 50 pull requests from the [Martian code review benchmark](https://github.com/withmartian/code-review-benchmark).
+
+```sh
+node --experimental-strip-types bench/run.ts --suite local
+```
+
+The runner measures precision, recall, the false positive rate on correct pull requests, time, and tokens for each pull request.
 
 ## Development
 
 ```sh
 npm ci
-npm run check   # typecheck, tests, build
+npm run check
 ```
 
-Runtime dependencies: one (`yaml`), bundled into `dist/`. Everything else is the Node standard library. `dist/` is committed because GitHub runs actions straight from the repository.
+`npm run check` does the type check, the tests, and the build.
+
+Micronit has one runtime dependency (`yaml`). The build puts it in `dist/`. The directory `dist/` is in the repository because GitHub runs actions directly from the repository.
 
 | Path | Contents |
 |---|---|
-| `src/diff.ts` | Unified diff parsing, line mapping, numbered rendering |
-| `src/git.ts` | Read-only git access |
-| `src/context.ts` | Definition index and context retrieval |
-| `src/static.ts` | Deterministic rules, SARIF intake |
-| `src/llm.ts` | Provider router: fallback, rate limiting, budgets |
-| `src/prompts.ts` | Prompts, untrusted-content fencing, secret masking |
-| `src/review.ts` | Detection, candidate validation, verification |
-| `src/publish.ts` | Comment formatting, sanitizing, fingerprints, state |
-| `src/github.ts` | GitHub REST and GraphQL calls |
-| `src/run.ts` | Pull request orchestration |
+| `src/diff.ts` | Diff parser and line numbers |
+| `src/git.ts` | Read-only git commands |
+| `src/context.ts` | Search for related code |
+| `src/static.ts` | Fixed checks and SARIF input |
+| `src/llm.ts` | Provider selection, rate limits, and budgets |
+| `src/prompts.ts` | Prompts and secret masking |
+| `src/review.ts` | The two model stages |
+| `src/publish.ts` | Comment format and state |
+| `src/github.ts` | GitHub API calls |
+| `src/run.ts` | Pull request sequence |
 | `bench/` | Benchmark suites and runner |
 
-## Prior art
+## Related work
 
-Ideas borrowed from [PR-Agent](https://github.com/The-PR-Agent/pr-agent) (numbered hunks, hidden-marker state, per-comment fallback when a batch review is rejected), and from published write-ups by Greptile, Cursor and the SWR-Bench authors on what does and does not reduce false positives. No code is shared with those projects.
+Micronit uses ideas from [PR-Agent](https://github.com/The-PR-Agent/pr-agent): line numbers in the diff, hidden marks for state, and a retry for each comment when GitHub rejects a review. Micronit does not contain code from PR-Agent.
 
 ## License
 

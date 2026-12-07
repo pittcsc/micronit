@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
-import { makeIgnore, resolveProviders } from "./config.ts";
+import { makeIgnore, resolveDecision, resolveProviders } from "./config.ts";
 import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { Router } from "./llm.ts";
 import { review } from "./review.ts";
 import { loadConfig } from "./run.ts";
 
-const HELP = `vigil - review a local branch with the same pipeline the GitHub Action uses
+const HELP = `micronit - review a local branch with the same pipeline the GitHub Action uses
 
-Usage: vigil review [options]
+Usage: micronit review [options]
 
   --repo <dir>     repository to review (default: current directory)
   --base <ref>     base branch or commit (default: origin/HEAD, else main/master)
@@ -19,7 +19,7 @@ Usage: vigil review [options]
   --verbose        log progress to stderr
 
 Needs one provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY,
-GROQ_API_KEY or OPENROUTER_API_KEY), or VIGIL_OLLAMA=1 for a local Ollama.
+GROQ_API_KEY or OPENROUTER_API_KEY), or MICRONIT_OLLAMA=1 for a local Ollama.
 Reads committed content only: uncommitted changes are not reviewed.`;
 
 async function main(): Promise<number> {
@@ -40,7 +40,7 @@ async function main(): Promise<number> {
     return values.help ? 0 : 2;
   }
   const repo = new Repo(values.repo);
-  const log = values.verbose ? (m: string) => console.error(`[vigil] ${m}`) : () => {};
+  const log = values.verbose ? (m: string) => console.error(`[micronit] ${m}`) : () => {};
 
   const head = await repo.resolve(values.head);
   if (!head) throw new Error(`cannot resolve head "${values.head}"`);
@@ -56,12 +56,12 @@ async function main(): Promise<number> {
   const ignored = makeIgnore(cfg.ignore);
   const files = parseDiff(await repo.diff(mergeBase, head)).filter((f) => !ignored(f.path));
   const providers = resolveProviders(cfg, process.env);
-  if (providers.length === 0) console.error("vigil: no provider key found; running deterministic checks only");
+  if (providers.length === 0) console.error("micronit: no provider key found; running deterministic checks only");
   const router = new Router(
     providers,
     { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: cfg.limits.maxWaitSeconds },
     process.env,
-    { log },
+    { log, decision: resolveDecision(cfg, process.env) },
   );
   const subject = (await repo.run(["log", "-1", "--format=%s%n%n%b", head])).stdout;
   const [title = "", ...rest] = subject.split("\n");
@@ -87,7 +87,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (e: Error) => {
-    console.error(`vigil: ${e.message}`);
+    console.error(`micronit: ${e.message}`);
     process.exit(1);
   },
 );

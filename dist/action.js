@@ -7366,7 +7366,7 @@ var require_dist = __commonJS({
 });
 
 // src/action.ts
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 
 // src/github.ts
 var GitHubError = class extends Error {
@@ -7376,6 +7376,10 @@ var GitHubError = class extends Error {
     this.status = status;
   }
 };
+function restLogin(author) {
+  if (!author) return "";
+  return author.__typename === "Bot" && !author.login.endsWith("[bot]") ? `${author.login}[bot]` : author.login;
+}
 var GitHub = class {
   token;
   api;
@@ -7400,7 +7404,7 @@ var GitHub = class {
           authorization: `Bearer ${this.token}`,
           accept: "application/vnd.github+json",
           "x-github-api-version": "2022-11-28",
-          "user-agent": "vigil-review",
+          "user-agent": "micronit-review",
           ...body === void 0 ? {} : { "content-type": "application/json" }
         },
         body: body === void 0 ? void 0 : JSON.stringify(body),
@@ -7430,6 +7434,23 @@ var GitHub = class {
     const p = await this.request("GET", `${this.base}/pulls/${number}`);
     return { number: p.number, title: p.title, body: p.body ?? "", draft: p.draft, state: p.state, author: p.user?.login ?? "", baseSha: p.base.sha, headSha: p.head.sha };
   }
+  /**
+   * Open pull request whose head is `sha`. Used for workflow_run events, whose
+   * payload omits the pull request for forks. `headRepo` (owner/name) must match
+   * too, so a commit pushed elsewhere cannot point the review at another PR.
+   */
+  async findPullByHead(sha, headRepo) {
+    for (let page = 1; page <= 5; page++) {
+      const rows = await this.request(
+        "GET",
+        `${this.base}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`
+      );
+      const hit = rows.find((p) => p.head.sha === sha && (!headRepo || p.head.repo?.full_name === headRepo));
+      if (hit) return hit.number;
+      if (rows.length < 100) break;
+    }
+    return void 0;
+  }
   /** The commit the PR diff is taken against. */
   async mergeBase(base, head) {
     const r = await this.request("GET", `${this.base}/compare/${base}...${head}?per_page=1`);
@@ -7445,14 +7466,15 @@ var GitHub = class {
     let cursor = null;
     for (let page = 0; page < 10; page++) {
       const r = await this.graphql(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}} latest:comments(last:1){nodes{body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor }
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: first.author?.login ?? "", body: first.body, commentId: first.databaseId });
+        const last = t.latest.nodes[0];
+        out.push({ lastAuthor: restLogin(last?.author ?? first.author), lastBody: last?.body ?? first.body, id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;
@@ -7633,6 +7655,10 @@ var Router = class {
   perProvider = /* @__PURE__ */ new Map();
   states;
   waitedMs = 0;
+  decision;
+  decisionKey = "";
+  decisionFailures = 0;
+  decisionWindow = [];
   fetch;
   sleep;
   now;
@@ -7648,11 +7674,60 @@ var Router = class {
       dead: false,
       failures: 0
     }));
+    if (deps.decision && env[deps.decision.apiKeyEnv]) {
+      this.decision = deps.decision;
+      this.decisionKey = env[deps.decision.apiKeyEnv] ?? "";
+    }
     this.fetch = deps.fetch ?? fetch;
     this.sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.now = deps.now ?? Date.now;
     this.log = deps.log ?? (() => {
     });
+  }
+  get hasDecisionModel() {
+    return !!this.decision && this.decisionFailures < 2;
+  }
+  /**
+   * Probability (0..1) that the answer to a yes/no question about `input` is
+   * yes, from a decision model. Such a model emits no text, so a call costs
+   * input tokens only and a fraction of a generative call.
+   *
+   * Returns undefined when no decision model is configured, the budget or its
+   * rate limit is used up, or the call fails: callers must have a generative
+   * path to fall back to, and a missing answer is never treated as a "no".
+   */
+  async decide(input2, instructions) {
+    const d = this.decision;
+    if (!d || this.decisionFailures >= 2) return void 0;
+    const tokens = estimateTokens(input2) + estimateTokens(instructions);
+    if (tokens > d.maxInputTokens) return void 0;
+    if (this.usage.calls >= this.budget.maxCalls || this.usage.inputTokens + tokens > this.budget.maxInputTokens) return void 0;
+    const now = this.now();
+    this.decisionWindow = this.decisionWindow.filter((w) => now - w.at < 6e4);
+    const used = this.decisionWindow.reduce((n, w) => n + w.tokens, 0);
+    if (this.decisionWindow.length >= d.rpm || used > 0 && used + tokens > d.tpm) return void 0;
+    this.decisionWindow.push({ at: now, tokens });
+    this.usage.calls++;
+    try {
+      const res = await this.fetch(d.url, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-goog-api-key": this.decisionKey, "user-agent": "micronit-review" },
+        body: JSON.stringify({ model: d.model, input: input2, questions: { q: { type: "noul", instructions } } }),
+        signal: AbortSignal.timeout(3e4),
+        redirect: "error"
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const json = await res.json();
+      const p = json.answers?.q?.noul;
+      if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+      this.decisionFailures = 0;
+      this.record(`${d.model}`, json.usage?.total_input_tokens ?? tokens, 0);
+      return p;
+    } catch (e) {
+      this.decisionFailures++;
+      this.log(`decision model failed: ${redact(e.message, this.decisionKey).slice(0, 120)}`);
+      return void 0;
+    }
   }
   get providerNames() {
     return this.states.map((s) => s.cfg.name);
@@ -7719,10 +7794,15 @@ var Router = class {
         lastError = `${s.cfg.name}: ${err.message}`;
         this.log(`provider ${s.cfg.name} failed: ${err.message}`);
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "truncated" && !req.retriedTruncation) {
+          s.failures = 0;
+          req = { ...req, retriedTruncation: true, maxOutputTokens: Math.min((req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2, s.cfg.maxOutputTokens * 2) };
+          continue;
+        }
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
-        else if (++s.failures >= 2) s.dead = true;
-        else s.blockedUntil = this.now() + 2e3;
+        else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
+        else s.blockedUntil = this.now() + (err.kind === "fatal" ? 2e3 : 1500 * 2 ** s.failures);
       }
     }
   }
@@ -7737,17 +7817,17 @@ var Router = class {
   }
   async send(s, req) {
     const { cfg } = s;
-    const model = req.stage === "verify" && cfg.verifyModel ? cfg.verifyModel : cfg.model;
+    const model = req.stage === "verify" && cfg.verifyModel || req.stage === "decide" && cfg.decisionModel || cfg.model;
     const body = {
       model,
       messages: req.messages,
       temperature: 0.1,
-      max_tokens: Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
+      max_tokens: req.retriedTruncation ? req.maxOutputTokens ?? cfg.maxOutputTokens : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
     };
     if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
-    const headers = { "content-type": "application/json", "user-agent": "vigil-review" };
+    const headers = { "content-type": "application/json", "user-agent": "micronit-review" };
     if (s.key) headers.authorization = `Bearer ${s.key}`;
     let res;
     try {
@@ -7777,7 +7857,10 @@ var Router = class {
       throw new ProviderError("transient", "response was not JSON");
     }
     const content = json.choices?.[0]?.message?.content;
-    if (typeof content !== "string" || !content.trim()) throw new ProviderError("transient", "empty completion");
+    if (typeof content !== "string" || !content.trim()) {
+      const cutOff = json.choices?.[0]?.finish_reason === "length";
+      throw new ProviderError(cutOff ? "truncated" : "transient", cutOff ? "reply cut off before any answer (output limit reached while reasoning)" : "empty completion");
+    }
     return {
       text: content,
       provider: cfg.name,
@@ -7869,6 +7952,7 @@ var PROVIDER_PRESETS = {
     name: "gemini",
     baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
     model: "gemini-4-hydrogen",
+    decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
     tpm: 2e5,
@@ -7883,8 +7967,8 @@ var PROVIDER_PRESETS = {
     apiKeyEnv: "CEREBRAS_API_KEY",
     rpm: 5,
     tpm: 28e3,
-    maxInputTokens: 24e3,
-    maxOutputTokens: 4e3,
+    maxInputTokens: 22e3,
+    maxOutputTokens: 6e3,
     structured: "json_object"
   },
   groq: {
@@ -7894,8 +7978,8 @@ var PROVIDER_PRESETS = {
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7500,
-    maxInputTokens: 6e3,
-    maxOutputTokens: 2e3,
+    maxInputTokens: 4500,
+    maxOutputTokens: 3e3,
     structured: "json_object"
   },
   openrouter: {
@@ -7917,7 +8001,7 @@ var PROVIDER_PRESETS = {
     rpm: 600,
     tpm: 1e7,
     maxInputTokens: 6e3,
-    maxOutputTokens: 1500,
+    maxOutputTokens: 4e3,
     structured: "json_object"
   }
 };
@@ -7946,8 +8030,11 @@ function defaultConfig() {
     minSeverity: "medium",
     minConfidence: 0.7,
     maxComments: 8,
+    maxLookupRounds: 2,
     categories: [...CATEGORIES],
     suggestions: true,
+    summary: true,
+    diagram: true,
     resolveOutdated: true,
     skipDrafts: true,
     skipAuthors: ["dependabot[bot]", "renovate[bot]"],
@@ -7961,6 +8048,7 @@ function defaultConfig() {
       maxCandidates: 15,
       maxWaitSeconds: 240
     },
+    decision: { enabled: true, gate: 0 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12e3 }
   };
@@ -8012,7 +8100,7 @@ function parseProvider(raw, i) {
     return { ...preset2 };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key, fallback) => {
@@ -8037,6 +8125,7 @@ function parseProvider(raw, i) {
     baseUrl: baseUrl.replace(/\/+$/, ""),
     model,
     verifyModel: str("verify_model", preset?.verifyModel),
+    decisionModel: str("decision_model", preset?.decisionModel),
     apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
     rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 1e5),
     tpm: num(o, "tpm", where, preset?.tpm ?? 3e4, 1e3, 1e9),
@@ -8054,8 +8143,8 @@ function parseConfig(text) {
   } catch (e) {
     throw new ConfigError(`invalid YAML: ${e.message.split("\n")[0]}`);
   }
-  const root = obj(doc, ".vigil.yml");
-  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "static", "context"], "");
+  const root = obj(doc, ".micronit.yml");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "static", "context"], "");
   if (root.instructions !== void 0) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
     cfg.instructions = root.instructions.slice(0, 8e3);
@@ -8065,14 +8154,17 @@ function parseConfig(text) {
   const extra = strList(paths, "ignore", "paths", []);
   cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
   const review2 = obj(root.review, "review");
-  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "categories", "suggestions", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
   cfg.minSeverity = oneOf(review2, "min_severity", "review", cfg.minSeverity, SEVERITIES);
   cfg.minConfidence = num(review2, "min_confidence", "review", cfg.minConfidence, 0, 1);
   cfg.maxComments = num(review2, "max_comments", "review", cfg.maxComments, 0, 50);
+  cfg.maxLookupRounds = num(review2, "max_lookup_rounds", "review", cfg.maxLookupRounds, 0, 5);
   const cats = strList(review2, "categories", "review", cfg.categories);
   for (const c of cats) if (!CATEGORIES.includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
   cfg.categories = cats;
   cfg.suggestions = bool(review2, "suggestions", "review", cfg.suggestions);
+  cfg.summary = bool(review2, "summary", "review", cfg.summary);
+  cfg.diagram = bool(review2, "diagram", "review", cfg.diagram);
   cfg.resolveOutdated = bool(review2, "resolve_outdated", "review", cfg.resolveOutdated);
   cfg.skipDrafts = bool(review2, "skip_drafts", "review", cfg.skipDrafts);
   cfg.skipAuthors = strList(review2, "skip_authors", "review", cfg.skipAuthors);
@@ -8090,6 +8182,10 @@ function parseConfig(text) {
   L.maxFiles = num(limits, "max_files", "limits", L.maxFiles, 1, 1e3);
   L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
+  const dec = obj(root.decision, "decision");
+  unknownKeys(dec, ["enabled", "gate"], "decision");
+  cfg.decision.enabled = bool(dec, "enabled", "decision", true);
+  cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
   cfg.static.enabled = bool(st, "enabled", "static", true);
@@ -8104,14 +8200,25 @@ function resolveProviders(cfg, env) {
   if (cfg.providers.length > 0) return cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
   const out = [];
   for (const p of Object.values(PROVIDER_PRESETS)) {
-    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.VIGIL_OLLAMA || env.OLLAMA_HOST) {
+    if (p.apiKeyEnv ? env[p.apiKeyEnv] : env.MICRONIT_OLLAMA || env.OLLAMA_HOST) {
       const copy = { ...p };
-      const model = env[`VIGIL_${p.name.toUpperCase()}_MODEL`];
+      const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
       if (model) copy.model = model;
       out.push(copy);
     }
   }
   return out;
+}
+var DECISION_PRESET = {
+  url: "https://generativelanguage.googleapis.com/v1beta/decisions",
+  model: "gemini-decision-1",
+  apiKeyEnv: "GEMINI_API_KEY",
+  rpm: 150,
+  tpm: 45e3,
+  maxInputTokens: 4e4
+};
+function resolveDecision(cfg, env) {
+  return cfg.decision.enabled && env[DECISION_PRESET.apiKeyEnv] ? DECISION_PRESET : void 0;
 }
 function globToRegExp(glob) {
   let re = "";
@@ -8212,8 +8319,8 @@ var Repo = class {
 
 // src/publish.ts
 import { createHash } from "node:crypto";
-var FINDING_MARK = /<!-- vigil:f v1 ([0-9a-f]{16}) -->/;
-var SUMMARY_MARK = /<!-- vigil:summary v1 ([A-Za-z0-9+/=]+) -->/;
+var FINDING_MARK = /<!-- micronit:f v1 ([0-9a-f]{16}) -->/;
+var SUMMARY_MARK = /<!-- micronit:summary v1 ([A-Za-z0-9+/=]+) -->/;
 function fingerprint(f, files) {
   let anchor = "";
   const file = files.get(f.file);
@@ -8238,13 +8345,22 @@ ${f.suggestion.replace(/<!--/g, "<\u200B!--")}
 ${fence}`);
   }
   if (f.source === "static") parts.push(`<sub>Deterministic check \`${f.rule}\`</sub>`);
-  parts.push(`<!-- vigil:f v1 ${fingerprint(f, files)} -->`);
+  parts.push(`<!-- micronit:f v1 ${fingerprint(f, files)} -->`);
   const c = { path: f.file, line: f.line, side: "RIGHT", body: parts.join("\n\n") };
   if (f.startLine < f.line) {
     c.start_line = f.startLine;
     c.start_side = "RIGHT";
   }
   return c;
+}
+var ADDRESSED_MARK = "<!-- micronit:addressed v1 -->";
+function addressedReply(sha) {
+  return `Addressed as of \`${sha.slice(0, 7)}\`.
+
+${ADDRESSED_MARK}`;
+}
+function isAddressed(t, self) {
+  return t.lastAuthor === self && t.lastBody.includes(ADDRESSED_MARK);
 }
 function findingMark(body) {
   return FINDING_MARK.exec(body)?.[1];
@@ -8271,7 +8387,7 @@ function readState(body) {
   }
 }
 function formatSummary(i) {
-  const lines = ["### Vigil review"];
+  const lines = ["### Micronit review"];
   const sha = i.state.sha.slice(0, 7);
   if (i.posted === 0 && i.unplaced.length === 0) {
     lines.push(i.openEarlier > 0 ? `No new findings at \`${sha}\`. ${i.openEarlier} earlier finding${i.openEarlier === 1 ? " is" : "s are"} still open.` : `No findings at \`${sha}\`.`);
@@ -8287,13 +8403,28 @@ function formatSummary(i) {
   }
   if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
   if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", \u2026" : ""}`);
+  if (i.overview?.length) lines.push(...i.overview);
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(
     "",
     `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} \xB7 ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} \xB7 ${tokens.toLocaleString("en-US")} tokens${i.providers.length ? ` \xB7 ${i.providers.join(", ")}` : ""}</sub>`,
-    `<!-- vigil:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`
+    `<!-- micronit:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`
   );
   return lines.join("\n");
+}
+function escapeData(s) {
+  return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+function escapeProp(s) {
+  return escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+function formatAnnotations(findings) {
+  return findings.map((f) => {
+    const level = f.severity === "critical" || f.severity === "high" ? "error" : "warning";
+    const title = sanitize(`${SEVERITY_LABEL[f.severity]} \xB7 ${f.category}: ${f.title}`, 200);
+    const props = [`file=${escapeProp(f.file)}`, `line=${f.startLine}`, `endLine=${f.line}`, `title=${escapeProp(title)}`];
+    return `::${level} ${props.join(",")}::${escapeData(sanitize(f.body, 1500))}`;
+  });
 }
 
 // src/context.ts
@@ -8568,6 +8699,56 @@ var ContextRetriever = class {
     const start = Math.max(1, line - before);
     const end = Math.min(lines.length, line + after);
     return { text: numbered(lines, start, end), start, end };
+  }
+  /**
+   * Verifier tool: the definition of an identifier plus where it is used.
+   * The query is matched as a fixed whole word, so it cannot act as a pattern.
+   */
+  async search(query, allFiles, maxTokens) {
+    const name = query.trim().split(/[.\s(]/).filter(Boolean).pop() ?? "";
+    if (!/^[A-Za-z_$][\w$]{1,79}$/.test(name)) return `search "${query.slice(0, 40)}": not an identifier`;
+    const defs = (await this.index(allFiles)).get(name) ?? [];
+    const out = [];
+    let used = 0;
+    for (const def of defs.slice(0, 3)) {
+      const dl = await this.lines(def.path);
+      if (!dl) continue;
+      const end = Math.min(blockEnd(dl, def.line, 60), def.line + 59);
+      const text = `--- ${def.path}:${def.line}-${end} (definition of ${name})
+${numbered(dl, def.line, end)}`;
+      if (used + estimateTokens(text) > maxTokens * 0.75) break;
+      used += estimateTokens(text);
+      out.push(text);
+    }
+    const hits = (await this.repo.grep(this.headRef, name, [], 40)).filter((h) => !defs.some((d) => d.path === h.path && d.line === h.line));
+    if (hits.length) {
+      const uses = hits.slice(0, 15).map((h) => `${h.path}:${h.line}: ${h.text.trim().slice(0, 160)}`);
+      const text = `--- uses of ${name}${hits.length >= 40 ? " (first of many)" : ""}
+${uses.join("\n")}`;
+      if (used + estimateTokens(text) <= maxTokens) out.push(text);
+    }
+    return out.length ? out.join("\n\n") : `search "${name}": no definition or use found`;
+  }
+  /** Verifier tool: a file region. Paths are read from the commit's tree, so "../" cannot leave it. */
+  async read(path, line, maxTokens) {
+    const clean = path.trim().replace(/^\.?\//, "");
+    const lines = await this.lines(clean);
+    if (!lines) return `read "${clean.slice(0, 120)}": no such file`;
+    const at = Number.isInteger(line) && line > 0 ? Math.min(line, lines.length) : 1;
+    let before = 40;
+    let after = 40;
+    let start = Math.max(1, at - before);
+    let end = Math.min(lines.length, at + after);
+    let text = numbered(lines, start, end);
+    while (estimateTokens(text) > maxTokens && after > 5) {
+      before = Math.floor(before / 2);
+      after = Math.floor(after / 2);
+      start = Math.max(1, at - before);
+      end = Math.min(lines.length, at + after);
+      text = numbered(lines, start, end);
+    }
+    return `--- ${clean}:${start}-${end}
+${text}`;
   }
   /** Definitions for symbols named in free text (a finding), for the verifier. */
   async lookup(names, nearPath, maxTokens, allFiles) {
@@ -9084,7 +9265,13 @@ Do not confirm a claim because it sounds plausible. Do not reject one because th
 Respond with a single JSON object and nothing else:
 {"reasoning":"2-5 sentences tracing the code","verdict":"confirmed|rejected|uncertain","confidence":0.0-1.0,"evidence":"one line of code copied exactly from the current file that the defect hinges on, or empty if rejected"}
 
-confidence is your probability that a maintainer who knows this codebase would agree this is a real defect worth fixing before merge.`;
+confidence is your probability that a maintainer who knows this codebase would agree this is a real defect worth fixing before merge.${i.lookups > 0 ? `
+
+If, and only if, the verdict depends on code you have not been shown (what a called function does, who calls a changed function, how a value is validated upstream), you may ask for it instead of answering. Respond with:
+{"need":[{"tool":"search","query":"identifierName"},{"tool":"read","path":"path/to/file","line":120}]}
+- "search" returns the definition of an identifier and the places it is used.
+- "read" returns about 80 lines of a file around a line.
+At most 3 requests per round, and at most ${i.lookups} round${i.lookups === 1 ? "" : "s"}. Follow the chain: if what you get back calls something else that matters, ask for that next. When you have enough, give the verdict. Do not ask for what is already shown.` : ""}`;
   const parts = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers)
 ${i.instructions.trim()}`);
@@ -9136,6 +9323,15 @@ ${i.fence.wrap("code", i.window)}
 Return only the JSON object.`
     }
   ];
+}
+function lookupResultMessage(fence, results, roundsLeft) {
+  return {
+    role: "user",
+    content: `## Lookup results
+${fence.wrap("lookup", results || "(nothing found)")}
+
+${roundsLeft > 0 ? "Give the verdict now, or ask for more if the answer still depends on unseen code." : "No more lookups are available. Give the verdict now with the JSON verdict object."}`
+  };
 }
 
 // src/review.ts
@@ -9234,6 +9430,17 @@ function dedupe(findings) {
   for (const f of sorted) if (!out.some((o) => overlaps(o, f) && (o.category === f.category || o.line === f.line))) out.push(f);
   return out;
 }
+function parseLookups(text) {
+  const j = extractJson(text);
+  if (!j || typeof j !== "object" || j.verdict !== void 0 || !Array.isArray(j.need)) return [];
+  const out = [];
+  for (const raw of j.need.slice(0, 3)) {
+    if (!raw || typeof raw !== "object") continue;
+    if (raw.tool === "search" && typeof raw.query === "string" && raw.query.trim()) out.push({ tool: "search", query: raw.query.slice(0, 120) });
+    else if (raw.tool === "read" && typeof raw.path === "string" && raw.path.trim()) out.push({ tool: "read", path: raw.path.slice(0, 300), line: Number(raw.line) || 1 });
+  }
+  return out;
+}
 function parseVerdict(text) {
   const j = extractJson(text);
   if (!j || typeof j !== "object") return void 0;
@@ -9276,7 +9483,7 @@ async function review(input2) {
   const fence = new Fence();
   const retriever = new ContextRetriever(input2.repo, input2.headRef);
   const byPath = new Map(input2.files.map((f) => [f.path, f]));
-  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
   let targets = input2.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input2.focus) targets = targets.filter((f) => input2.focus.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
@@ -9388,15 +9595,45 @@ ${f.body}`);
       context = redactSecrets(renderSnippets(snips.filter((s) => !(s.path === f.file && s.startLine >= win.start && s.endLine <= win.end))));
     }
     try {
-      const res = await router.chat({
-        messages: verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context }),
-        schema: VERIFY_SCHEMA,
-        stage: "verify",
-        maxOutputTokens: 700
-      });
-      const v = parseVerdict(res.text);
+      const screen = await router.decide(
+        `Claim by a code reviewer about a pull request:
+File: ${safePath(f.file)} lines ${f.startLine}-${f.line}
+${f.title}
+${f.body}
+
+Diff of the file:
+${clip(fileDiff, 6e3).text}
+
+Current code around the claim:
+${clip(code, 6e3).text}${context ? `
+
+Related definitions:
+${clip(context, 3e3).text}` : ""}`,
+        "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference."
+      );
+      if (screen !== void 0 && screen < cfg.decision.gate) {
+        rejected.push({ finding: f, verdict: "screened", confidence: screen, reasoning: "decision model pre-screen", screen });
+        stats.rejected++;
+        stats.screened++;
+        return;
+      }
+      const messages = verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context, lookups: cfg.maxLookupRounds });
+      let v;
+      for (let round = 0; ; round++) {
+        const res = await router.chat({ messages, schema: VERIFY_SCHEMA, stage: "verify", maxOutputTokens: 2500 });
+        const need = round < cfg.maxLookupRounds ? parseLookups(res.text) : [];
+        if (need.length === 0) {
+          v = parseVerdict(res.text);
+          break;
+        }
+        const share = Math.floor(budget * 0.25 / need.length);
+        const results = [];
+        for (const n of need) results.push(n.tool === "search" ? await retriever.search(n.query, input2.files, share) : await retriever.read(n.path, n.line, share));
+        stats.lookups += need.length;
+        messages.push({ role: "assistant", content: res.text.slice(0, 2e3) }, lookupResultMessage(fence, redactSecrets(results.join("\n\n")), cfg.maxLookupRounds - round - 1));
+      }
       if (!v) {
-        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "" });
+        rejected.push({ finding: f, verdict: "unparseable", confidence: 0, reasoning: "", screen });
         stats.rejected++;
         return;
       }
@@ -9410,10 +9647,10 @@ ${f.body}`);
         }
       }
       if (verdict === "confirmed" && confidence >= cfg.minConfidence) {
-        confirmed.push({ ...f, confidence });
+        confirmed.push({ ...f, confidence, screen });
         stats.verified++;
       } else {
-        rejected.push({ finding: f, verdict, confidence, reasoning: v.reasoning });
+        rejected.push({ finding: f, verdict, confidence, reasoning: v.reasoning, screen });
         stats.rejected++;
       }
     } catch (e) {
@@ -9427,22 +9664,154 @@ async function isFixed(router, repo, headRef, claim, path, line) {
   const retriever = new ContextRetriever(repo, headRef);
   const win = await retriever.window(path, line ?? 1, line ? 50 : 0, line ? 50 : 200);
   if (!win) return true;
+  const p = await router.decide(
+    `Finding reported by an earlier review:
+${redactSecrets(claim).slice(0, 2e3)}
+
+Current code of ${safePath(path)}:
+${clip(redactSecrets(win.text), 8e3).text}`,
+    "Is the defect that the finding describes still present in the current code shown? Answer no if the code was corrected or removed."
+  );
+  if (p !== void 0) return p <= 0.2;
   const fence = new Fence();
   const budget = Math.max(1e3, router.maxInputTokens - 1200);
   const res = await router.chat({
     messages: recheckMessages({ fence, claim: redactSecrets(claim), path, window: clip(redactSecrets(win.text), Math.floor(budget * 0.7)).text }),
     schema: VERIFY_SCHEMA,
-    stage: "verify",
-    maxOutputTokens: 400
+    stage: "decide",
+    maxOutputTokens: 1500
   });
   const v = parseVerdict(res.text);
   return v?.verdict === "rejected" && v.confidence >= 0.7;
 }
 
+// src/walkthrough.ts
+var MAX_PARTICIPANTS = 8;
+var MAX_STEPS = 24;
+function diagramLabel(text, max) {
+  if (typeof text !== "string") return "";
+  const cleaned = text.replace(/[\r\n\t]+/g, " ").replace(/[^\p{L}\p{N} ._/()+=,'!?*@\[\]→-]/gu, "").replace(/-{2,}/g, "-").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  return cleaned.replace(/\bend\b/gi, "End");
+}
+function renderDiagram(raw) {
+  if (!raw || typeof raw !== "object") return void 0;
+  const d = raw;
+  if (!Array.isArray(d.participants) || !Array.isArray(d.steps)) return void 0;
+  const alias = /* @__PURE__ */ new Map();
+  const lines = ["sequenceDiagram"];
+  for (const p of d.participants.slice(0, MAX_PARTICIPANTS)) {
+    const label = diagramLabel(typeof p === "string" ? p : p?.label ?? p?.id, 32);
+    const key = String(typeof p === "string" ? p : p?.id ?? label);
+    if (!label || alias.has(key)) continue;
+    alias.set(key, `P${alias.size + 1}`);
+    lines.push(`  participant ${alias.get(key)} as ${label}`);
+  }
+  if (alias.size < 2) return void 0;
+  let messages = 0;
+  for (const s of d.steps.slice(0, MAX_STEPS)) {
+    if (!s || typeof s !== "object") continue;
+    const text = diagramLabel(s.text, 70);
+    if (!text) continue;
+    if (s.type === "note") {
+      const over = (Array.isArray(s.over) ? s.over : [s.over]).map((o) => alias.get(String(o))).filter((a) => !!a).slice(0, 2);
+      if (over.length) lines.push(`  Note over ${over.join(",")}: ${text}`);
+      continue;
+    }
+    const from = alias.get(String(s.from));
+    const to = alias.get(String(s.to));
+    if (!from || !to) continue;
+    lines.push(`  ${from}${s.reply === true ? "-->>" : "->>"}${to}: ${text}`);
+    messages++;
+  }
+  return messages >= 2 ? lines.join("\n") : void 0;
+}
+function parseWalkthrough(text, files) {
+  const j = extractJson(text);
+  if (!j || typeof j !== "object") return void 0;
+  const known = new Set(files.map((f) => f.path));
+  const rows = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const r of Array.isArray(j.files) ? j.files : []) {
+    if (!r || typeof r.path !== "string" || typeof r.summary !== "string") continue;
+    if (!known.has(r.path) || seen.has(r.path)) continue;
+    const summary = sanitize(r.summary.replace(/[\r\n|]+/g, " "), 240);
+    if (!summary) continue;
+    seen.add(r.path);
+    rows.push({ path: r.path, summary });
+    if (rows.length >= 25) break;
+  }
+  const diagram = renderDiagram(j.diagram);
+  return rows.length || diagram ? { files: rows, diagram } : void 0;
+}
+async function walkthrough(o) {
+  const { router } = o;
+  const files = o.files.filter((f) => !f.binary);
+  if (files.length === 0 || router.maxInputTokens === 0) return void 0;
+  const fence = new Fence();
+  const budget = Math.min(router.maxInputTokens - 1500, 3e4);
+  if (budget < 1500) return void 0;
+  const per = Math.max(300, Math.floor(budget / Math.min(files.length, 12)));
+  const parts = [];
+  let used = 0;
+  for (const f of [...files].sort((a, b) => b.additions + b.deletions - (a.additions + a.deletions))) {
+    let body = redactSecrets(renderFileDiff(f));
+    if (estimateTokens(body) > per) body = `${body.slice(0, Math.floor(per * 3.6))}
+[... truncated ...]`;
+    const block = `### ${safePath(f.path)} (${f.status}, +${f.additions} -${f.deletions})
+${body}`;
+    const cost = estimateTokens(block);
+    if (used + cost > budget) {
+      parts.push(`### ${safePath(f.path)} (${f.status}, +${f.additions} -${f.deletions}) [diff omitted]`);
+      continue;
+    }
+    used += cost;
+    parts.push(block);
+  }
+  const system = `You write the overview section of a code review for a pull request.
+
+${fence.rule}
+
+Respond with a single JSON object and nothing else:
+{"files":[{"path":"exact path from the input","summary":"one sentence: what changed in this file and why it matters"}],"diagram":{"participants":[{"id":"short_id","label":"Display name"}],"steps":[{"type":"message","from":"id","to":"id","text":"what happens","reply":false},{"type":"note","over":["id","id"],"text":"a condition or alternative path"}]}}
+
+Rules:
+- files: one entry per changed file that has a diff, most important first. State facts from the diff. No praise, no advice.
+- diagram: the runtime flow this change adds or alters, as a sequence diagram: who calls what, in order, including the important alternative path if there is one. Participants are the real actors in the change (user, client, a named service, module, workflow, database, external API), 2 to 6 of them. 4 to 14 steps. Set "reply": true for a response going back. Use a note to mark where a second scenario starts.
+- Set "diagram" to null when the change has no interaction flow to show (documentation, formatting, dependency bumps, renames, pure styling, a single isolated function).
+- Plain text only in every string: no markdown, no HTML, no links.`;
+  const user = `## Pull request
+${fence.wrap("pr-title", o.title.slice(0, 300))}
+${fence.wrap("pr-description", redactSecrets(o.description).slice(0, 2e3) || "(none)")}
+
+## Changes
+${fence.wrap("diff", parts.join("\n\n"))}
+
+Return only the JSON object.`;
+  try {
+    const res = await router.chat({ messages: [{ role: "system", content: system }, { role: "user", content: user }], schema: { name: "walkthrough", schema: { type: "object" } }, stage: "decide", maxOutputTokens: 3e3 });
+    return parseWalkthrough(res.text, files);
+  } catch (e) {
+    if (!(e instanceof BudgetExceeded || e instanceof NoProviderAvailable)) throw e;
+    o.log?.(`overview skipped: ${e.message}`);
+    return void 0;
+  }
+}
+function formatWalkthrough(w) {
+  if (!w) return [];
+  const out = [];
+  if (w.files.length) {
+    out.push("", "<details><summary><b>Changes</b></summary>", "", "| File | Change |", "|---|---|");
+    for (const f of w.files) out.push(`| \`${f.path.replace(/[`|\r\n]/g, "")}\` | ${f.summary} |`);
+    out.push("", "</details>");
+  }
+  if (w.diagram) out.push("", "<details><summary><b>Sequence diagram</b></summary>", "", "```mermaid", w.diagram, "```", "", "</details>");
+  return out;
+}
+
 // src/run.ts
-var CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+var CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 async function fetchCommits(serverUrl, repository, token, shas) {
-  const dir = await mkdtemp(join(tmpdir(), "vigil-"));
+  const dir = await mkdtemp(join(tmpdir(), "micronit-"));
   const repo = new Repo(dir);
   await repo.run(["init", "--bare", "--quiet", "."]);
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -9492,7 +9861,7 @@ async function runOnPullRequest(o) {
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;
       log(`configuration error: ${e.message}`);
-      throw new Error(`.vigil.yml on the base branch is invalid: ${e.message}`);
+      throw new Error(`.micronit.yml on the base branch is invalid: ${e.message}`);
     }
     if (pr.draft && cfg.skipDrafts) return none("draft pull request");
     if (cfg.skipAuthors.includes(pr.author)) return none(`author ${pr.author} is in skip_authors`);
@@ -9516,7 +9885,7 @@ async function runOnPullRequest(o) {
         maxWaitSeconds: cfg.limits.maxWaitSeconds
       },
       o.env,
-      { log }
+      { log, decision: remainingForPr > 0 && providers.length > 0 ? resolveDecision(cfg, o.env) : void 0 }
     );
     log(providers.length ? `providers: ${providers.map((p) => `${p.name} (${p.model})`).join(" -> ")}` : "no LLM provider available");
     let extraHints = [];
@@ -9535,6 +9904,12 @@ async function runOnPullRequest(o) {
     else if (providers.length === 0)
       result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
     const threads = ownThreads(await gh.listThreads(pr.number), self);
+    for (const t of threads) {
+      if (t.isResolved || !isAddressed(t, self)) continue;
+      t.isResolved = true;
+      await gh.resolveThread(t.id).catch(() => {
+      });
+    }
     let resolved = 0;
     if (cfg.resolveOutdated && prev) {
       const open = threads.filter((t) => !t.isResolved);
@@ -9557,15 +9932,13 @@ async function runOnPullRequest(o) {
         if (!fixed) continue;
         try {
           await gh.resolveThread(t.id);
-          t.isResolved = true;
-          resolved++;
         } catch (e) {
-          log(`could not resolve thread (${e.message}); replying instead`);
-          await gh.replyToComment(pr.number, t.commentId, `Addressed as of \`${pr.headSha.slice(0, 7)}\`.`).catch(() => {
+          log(`could not resolve thread (${e.message.slice(0, 80)}); replying instead`);
+          await gh.replyToComment(pr.number, t.commentId, addressedReply(pr.headSha)).catch(() => {
           });
-          t.isResolved = true;
-          resolved++;
         }
+        t.isResolved = true;
+        resolved++;
       }
     }
     const fresh = withoutDuplicates(result.findings, threads, byPath);
@@ -9574,23 +9947,33 @@ async function runOnPullRequest(o) {
     const comments = toPost.map((f) => formatComment(f, byPath));
     const unplaced = [];
     let posted = 0;
+    let readOnly = false;
+    const denied = (e) => e instanceof GitHubError && (e.status === 403 || e.status === 401);
     if (comments.length > 0) {
       try {
         await gh.createReview(pr.number, pr.headSha, "", comments);
         posted = comments.length;
       } catch (e) {
-        if (!(e instanceof GitHubError) || e.status !== 422) throw e;
-        log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
-        for (const [i, c] of comments.entries()) {
-          const single = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
-          try {
-            await gh.createReviewComment(pr.number, pr.headSha, single);
-            posted++;
-          } catch {
-            unplaced.push(toPost[i]);
+        if (denied(e)) readOnly = true;
+        else if (!(e instanceof GitHubError) || e.status !== 422) throw e;
+        else {
+          log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
+          for (const [i, c] of comments.entries()) {
+            const single = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
+            try {
+              await gh.createReviewComment(pr.number, pr.headSha, single);
+              posted++;
+            } catch {
+              unplaced.push(toPost[i]);
+            }
           }
         }
       }
+    }
+    let overview = [];
+    if ((cfg.summary || cfg.diagram) && !result.stats.incomplete && (!focus || focus.size > 0)) {
+      const w = await walkthrough({ files, title: pr.title, description: pr.body, config: cfg, router, log });
+      if (w) overview = formatWalkthrough({ files: cfg.summary ? w.files : [], diagram: cfg.diagram ? w.diagram : void 0 });
     }
     const state = { sha: pr.headSha, tokens: spent + router.usage.inputTokens + router.usage.outputTokens, runs: (prev?.runs ?? 0) + 1 };
     const body = formatSummary({
@@ -9605,10 +9988,23 @@ async function runOnPullRequest(o) {
       incomplete: result.stats.incomplete,
       usage: router.usage,
       providers: [...router.perProvider.keys()],
-      incremental: !!prev
+      incremental: !!prev,
+      overview
     });
-    if (summary) await gh.updateIssueComment(summary.id, body);
-    else await gh.createIssueComment(pr.number, body);
+    if (!readOnly) {
+      try {
+        if (summary) await gh.updateIssueComment(summary.id, body);
+        else await gh.createIssueComment(pr.number, body);
+      } catch (e) {
+        if (!denied(e)) throw e;
+        readOnly = true;
+      }
+    }
+    if (readOnly) {
+      log("token cannot write to the pull request; reporting findings as annotations");
+      o.emit?.(formatAnnotations(fresh), body.replace(/<!--[\s\S]*?-->/g, "").trim());
+      return { status: "reviewed", readOnly: true, posted: 0, resolved, findings: fresh };
+    }
     log(`done: ${posted} posted, ${resolved} resolved, ${result.stats.rejected} rejected by verification, ${result.stats.ungrounded} ungrounded`);
     return { status: "reviewed", posted, resolved, findings: fresh };
   } finally {
@@ -9626,7 +10022,7 @@ var KEY_INPUTS = {
   "cerebras-api-key": "CEREBRAS_API_KEY",
   "groq-api-key": "GROQ_API_KEY",
   "openrouter-api-key": "OPENROUTER_API_KEY",
-  "llm-api-key": "VIGIL_LLM_API_KEY"
+  "llm-api-key": "MICRONIT_LLM_API_KEY"
 };
 async function main() {
   const secrets = [];
@@ -9647,18 +10043,26 @@ async function main() {
   let force = input("force") === "true";
   if (!prNumber && event.issue?.pull_request && event.comment) {
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
-    if (!allowed || !/^\s*\/vigil\s+review\s*$/m.test(event.comment.body ?? "")) {
-      log("comment is not a /vigil review command from a collaborator; nothing to do");
+    if (!allowed || !/^\s*\/micronit\s+review\s*$/m.test(event.comment.body ?? "")) {
+      log("comment is not a /micronit review command from a collaborator; nothing to do");
       return 0;
     }
     prNumber = event.issue.number;
     force = true;
   }
+  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
+  const wr = event.workflow_run;
+  if (!prNumber && wr?.head_sha && wr.event?.startsWith("pull_request")) {
+    prNumber = wr.pull_requests?.[0]?.number ?? await gh.findPullByHead(wr.head_sha, wr.head_repository?.full_name);
+    if (!prNumber) {
+      log(`no open pull request has head ${wr.head_sha.slice(0, 7)}; nothing to do`);
+      return 0;
+    }
+  }
   if (!prNumber) {
     log("this event has no pull request; nothing to do");
     return 0;
   }
-  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
   const outcome = await runOnPullRequest({
     gh,
     prNumber,
@@ -9667,7 +10071,12 @@ async function main() {
     token,
     sarifPath: input("sarif") || void 0,
     force,
-    log
+    log,
+    emit: (annotations, summary) => {
+      for (const line of annotations) console.log(line);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}
+`);
+    }
   });
   if (outcome.status === "skipped") log(`skipped: ${outcome.reason}`);
   const failOn = input("fail-on");
@@ -9685,7 +10094,7 @@ async function main() {
 main().then(
   (code) => process.exit(code),
   (e) => {
-    console.log(`::error::Vigil failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
+    console.log(`::error::Micronit failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
     process.exit(1);
   }
 );

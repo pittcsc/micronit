@@ -89,18 +89,21 @@ test("a prompt too large for every provider fails instead of being sent", async 
   assert.equal(f.calls.length, 0);
 });
 
-test("repeated server errors retire a provider; error text never carries the key", async () => {
+test("server overload is retried with backoff; a provider is retired only after repeated failures", async () => {
   const logs: string[] = [];
   const c = clock();
-  const f = fakeFetch((call) => (call.url.includes("p1.") ? { status: 500 } : { content: "ok" }));
-  const r = new Router([provider(), p2], budget, env, { fetch: f.fetch, log: (m) => logs.push(m), ...c });
-  await r.chat(req);
-  // After its short back-off the provider gets one more chance, then is retired.
-  await c.sleep(3_000);
-  await r.chat(req);
-  await c.sleep(3_000);
-  await r.chat(req);
-  assert.equal(f.calls.filter((x) => x.url.includes("p1.")).length, 2);
+  // Two 503s, then success: a single provider must survive a brief overload.
+  const f = fakeFetch((_call, n) => (n <= 2 ? { status: 503 } : { content: "ok" }));
+  const r = new Router([provider()], budget, env, { fetch: f.fetch, log: (m) => logs.push(m), ...c });
+  assert.equal((await r.chat(req)).text, "ok");
+  assert.equal(f.calls.length, 3);
+  assert.ok(c.elapsed() >= 9_000);
+
+  // A provider that never recovers is dropped, and the next one takes over.
+  const g = fakeFetch((call) => (call.url.includes("p1.") ? { status: 500 } : { content: "ok" }));
+  const r2 = new Router([provider(), p2], budget, env, { fetch: g.fetch, log: (m) => logs.push(m), ...clock() });
+  for (let i = 0; i < 8; i++) assert.equal((await r2.chat(req)).provider, "p2");
+  assert.ok(g.calls.filter((x) => x.url.includes("p1.")).length <= 5);
   assert.ok(!logs.join("\n").includes("key-one-secret"));
   assert.equal(redact("token key-one-secret here", "key-one-secret"), "token [redacted] here");
 });
@@ -119,4 +122,61 @@ test("extractJson copes with fences, prose and thinking blocks", () => {
   assert.deepEqual(extractJson('Here you go:\n```json\n{"a":{"b":"}"}}\n```\nDone.'), { a: { b: "}" } });
   assert.deepEqual(extractJson('<think>{"no":1}</think>{"a":2}'), { a: 2 });
   assert.equal(extractJson("no json here"), undefined);
+});
+
+test("a reply cut off while reasoning is retried once with double the output room", async () => {
+  const f = fakeFetch((_c, n) => (n === 1 ? { content: "", finish: "length" } : { content: "ok" }));
+  const r = new Router([provider({ maxOutputTokens: 1_000 })], budget, env, { fetch: f.fetch });
+  assert.equal((await r.chat({ ...req, maxOutputTokens: 600 })).text, "ok");
+  assert.deepEqual(f.calls.map((c) => c.body.max_tokens), [600, 1_200]);
+
+  // Cut off again: the provider is now treated as failing rather than retried forever.
+  const g = fakeFetch(() => ({ content: "", finish: "length" }));
+  const r2 = new Router([provider()], budget, env, { fetch: g.fetch, now: () => 0, sleep: async () => {} });
+  await assert.rejects(r2.chat(req));
+  assert.ok(g.calls.length <= 4);
+});
+
+const DECISION = { url: "https://d.example/decisions", model: "dec-1", apiKeyEnv: "P1_KEY", rpm: 2, tpm: 10_000, maxInputTokens: 5_000 };
+function decisionFetch(answer: (n: number) => { status?: number; noul?: unknown }) {
+  const calls: { url: string; body: { questions: { q: { type: string; instructions: string } }; input: string }; key: string | null }[] = [];
+  const f = async (url: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    calls.push({ url: String(url), body: JSON.parse(String(init?.body)), key: new Headers(init?.headers).get("x-goog-api-key") });
+    const a = answer(calls.length);
+    return new Response(JSON.stringify({ answers: { q: { type: "noul", noul: a.noul } }, usage: { total_input_tokens: 40 } }), { status: a.status ?? 200 });
+  };
+  return { fetch: f as typeof fetch, calls };
+}
+
+test("decision model returns a probability and counts against the budget", async () => {
+  const f = decisionFetch(() => ({ noul: 0.93 }));
+  const r = new Router([provider()], budget, env, { fetch: f.fetch, decision: DECISION });
+  assert.equal(r.hasDecisionModel, true);
+  assert.equal(await r.decide("some code", "Is it broken?"), 0.93);
+  assert.deepEqual([f.calls[0]!.url, f.calls[0]!.key, f.calls[0]!.body.questions.q.type], ["https://d.example/decisions", "key-one-secret", "noul"]);
+  assert.deepEqual(r.usage, { inputTokens: 40, outputTokens: 0, calls: 1 });
+});
+
+test("a decision that cannot be had is undefined, never a guess", async () => {
+  // No decision model configured, or its key is missing.
+  assert.equal(await new Router([provider()], budget, env, {}).decide("x", "q"), undefined);
+  assert.equal(await new Router([provider()], budget, {}, { decision: DECISION }).decide("x", "q"), undefined);
+  // Malformed answers and errors; after two failures it is no longer asked.
+  const bad = decisionFetch((n) => (n === 1 ? { noul: "yes" } : { status: 500 }));
+  const r = new Router([provider()], budget, env, { fetch: bad.fetch, decision: DECISION });
+  assert.equal(await r.decide("x", "q"), undefined);
+  assert.equal(await r.decide("x", "q"), undefined);
+  assert.equal(await r.decide("x", "q"), undefined);
+  assert.equal(bad.calls.length, 2);
+  assert.equal(r.hasDecisionModel, false);
+  // Over its own rate limit, over its input size, or over the run budget: no call is made.
+  const ok = decisionFetch(() => ({ noul: 0.5 }));
+  const limited = new Router([provider()], budget, env, { fetch: ok.fetch, decision: DECISION, now: () => 1 });
+  await limited.decide("x", "q");
+  await limited.decide("x", "q");
+  assert.equal(await limited.decide("x", "q"), undefined);
+  assert.equal(await limited.decide("x".repeat(40_000), "q"), undefined);
+  assert.equal(ok.calls.length, 2);
+  const broke = new Router([provider()], { ...budget, maxCalls: 0 }, env, { fetch: ok.fetch, decision: DECISION });
+  assert.equal(await broke.decide("x", "q"), undefined);
 });

@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { GitHub } from "./github.ts";
 import { redact } from "./llm.ts";
 import { runOnPullRequest } from "./run.ts";
@@ -14,13 +14,14 @@ const KEY_INPUTS: Record<string, string> = {
   "cerebras-api-key": "CEREBRAS_API_KEY",
   "groq-api-key": "GROQ_API_KEY",
   "openrouter-api-key": "OPENROUTER_API_KEY",
-  "llm-api-key": "VIGIL_LLM_API_KEY",
+  "llm-api-key": "MICRONIT_LLM_API_KEY",
 };
 
 interface EventPayload {
   pull_request?: { number: number };
   issue?: { number: number; pull_request?: unknown };
   comment?: { body?: string; author_association?: string };
+  workflow_run?: { event?: string; head_sha?: string; head_repository?: { full_name?: string }; pull_requests?: { number: number }[] };
 }
 
 async function main(): Promise<number> {
@@ -45,19 +46,29 @@ async function main(): Promise<number> {
   if (!prNumber && event.issue?.pull_request && event.comment) {
     // Comment trigger: only people with write access may spend the model budget on demand.
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
-    if (!allowed || !/^\s*\/vigil\s+review\s*$/m.test(event.comment.body ?? "")) {
-      log("comment is not a /vigil review command from a collaborator; nothing to do");
+    if (!allowed || !/^\s*\/micronit\s+review\s*$/m.test(event.comment.body ?? "")) {
+      log("comment is not a /micronit review command from a collaborator; nothing to do");
       return 0;
     }
     prNumber = event.issue.number;
     force = true;
+  }
+  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
+
+  const wr = event.workflow_run;
+  if (!prNumber && wr?.head_sha && wr.event?.startsWith("pull_request")) {
+    // The payload lists the pull request only for same-repository branches; for forks, look it up by head commit.
+    prNumber = wr.pull_requests?.[0]?.number ?? (await gh.findPullByHead(wr.head_sha, wr.head_repository?.full_name));
+    if (!prNumber) {
+      log(`no open pull request has head ${wr.head_sha.slice(0, 7)}; nothing to do`);
+      return 0;
+    }
   }
   if (!prNumber) {
     log("this event has no pull request; nothing to do");
     return 0;
   }
 
-  const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
   const outcome = await runOnPullRequest({
     gh,
     prNumber,
@@ -67,6 +78,10 @@ async function main(): Promise<number> {
     sarifPath: input("sarif") || undefined,
     force,
     log,
+    emit: (annotations, summary) => {
+      for (const line of annotations) console.log(line);
+      if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `${summary}\n`);
+    },
   });
   if (outcome.status === "skipped") log(`skipped: ${outcome.reason}`);
 
@@ -86,7 +101,7 @@ async function main(): Promise<number> {
 main().then(
   (code) => process.exit(code),
   (e: Error) => {
-    console.log(`::error::Vigil failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
+    console.log(`::error::Micronit failed: ${String(e.message).replace(/\r?\n/g, " ").slice(0, 500)}`);
     process.exit(1);
   },
 );

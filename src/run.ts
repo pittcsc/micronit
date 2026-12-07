@@ -2,17 +2,18 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ConfigError, makeIgnore, parseConfig, resolveProviders, type Config } from "./config.ts";
+import { ConfigError, makeIgnore, parseConfig, resolveDecision, resolveProviders, type Config } from "./config.ts";
 import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
 import { GitHubError, type GitHub, type ReviewComment } from "./github.ts";
 import { BudgetExceeded, NoProviderAvailable, Router } from "./llm.ts";
-import { formatComment, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
+import { addressedReply, formatAnnotations, formatComment, isAddressed, formatSummary, ownThreads, readState, withoutDuplicates, type RunState } from "./publish.ts";
 import { isFixed, review } from "./review.ts";
 import { hintsFromSarif } from "./static.ts";
 import type { Finding } from "./types.ts";
+import { formatWalkthrough, walkthrough } from "./walkthrough.ts";
 
-export const CONFIG_PATHS = [".vigil.yml", ".vigil.yaml", ".github/vigil.yml"];
+export const CONFIG_PATHS = [".micronit.yml", ".micronit.yaml", ".github/micronit.yml"];
 
 export interface RunOptions {
   gh: GitHub;
@@ -24,6 +25,8 @@ export interface RunOptions {
   sarifPath?: string;
   /** Review even if this commit was already reviewed. */
   force?: boolean;
+  /** Receives workflow-command lines and the step summary when the token cannot write to the pull request. */
+  emit?: (annotations: string[], summary: string) => void;
   /** Replaces the network fetch in tests. */
   fetchCommits?: typeof fetchCommits;
   log: (msg: string) => void;
@@ -31,6 +34,8 @@ export interface RunOptions {
 
 export interface RunOutcome {
   status: "reviewed" | "skipped";
+  /** True when the token was read-only and findings went to annotations instead of comments. */
+  readOnly?: boolean;
   reason?: string;
   posted: number;
   resolved: number;
@@ -46,7 +51,7 @@ export interface RunOutcome {
  * and does not appear in the process arguments.
  */
 export async function fetchCommits(serverUrl: string, repository: string, token: string, shas: string[]): Promise<{ repo: Repo; dir: string; missing: string[] }> {
-  const dir = await mkdtemp(join(tmpdir(), "vigil-"));
+  const dir = await mkdtemp(join(tmpdir(), "micronit-"));
   const repo = new Repo(dir);
   await repo.run(["init", "--bare", "--quiet", "."]);
   const auth = Buffer.from(`x-access-token:${token}`).toString("base64");
@@ -105,7 +110,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
     } catch (e) {
       if (!(e instanceof ConfigError)) throw e;
       log(`configuration error: ${e.message}`);
-      throw new Error(`.vigil.yml on the base branch is invalid: ${e.message}`);
+      throw new Error(`.micronit.yml on the base branch is invalid: ${e.message}`);
     }
 
     if (pr.draft && cfg.skipDrafts) return none("draft pull request");
@@ -134,7 +139,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
         maxWaitSeconds: cfg.limits.maxWaitSeconds,
       },
       o.env,
-      { log },
+      { log, decision: remainingForPr > 0 && providers.length > 0 ? resolveDecision(cfg, o.env) : undefined },
     );
     log(providers.length ? `providers: ${providers.map((p) => `${p.name} (${p.model})`).join(" -> ")}` : "no LLM provider available");
 
@@ -157,6 +162,13 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
 
     const threads = ownThreads(await gh.listThreads(pr.number), self);
+    // Threads closed by reply on an earlier run count as resolved. Try the real
+    // resolve again each time, so granting the permission later tidies them up.
+    for (const t of threads) {
+      if (t.isResolved || !isAddressed(t, self)) continue;
+      t.isResolved = true;
+      await gh.resolveThread(t.id).catch(() => {});
+    }
 
     // Earlier findings: resolve the ones the new commits fixed.
     let resolved = 0;
@@ -181,15 +193,14 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
         if (!fixed) continue;
         try {
           await gh.resolveThread(t.id);
-          t.isResolved = true;
-          resolved++;
         } catch (e) {
-          // Resolving needs more permission than commenting on some setups; say so in the thread instead.
-          log(`could not resolve thread (${(e as Error).message}); replying instead`);
-          await gh.replyToComment(pr.number, t.commentId, `Addressed as of \`${pr.headSha.slice(0, 7)}\`.`).catch(() => {});
-          t.isResolved = true;
-          resolved++;
+          // The workflow token can only resolve threads with `contents: write`.
+          // Without it, close the thread with a marked reply, once.
+          log(`could not resolve thread (${(e as Error).message.slice(0, 80)}); replying instead`);
+          await gh.replyToComment(pr.number, t.commentId, addressedReply(pr.headSha)).catch(() => {});
         }
+        t.isResolved = true;
+        resolved++;
       }
     }
 
@@ -202,23 +213,35 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
     const comments = toPost.map((f) => formatComment(f, byPath));
     const unplaced: Finding[] = [];
     let posted = 0;
+    let readOnly = false;
+    const denied = (e: unknown): boolean => e instanceof GitHubError && (e.status === 403 || e.status === 401);
     if (comments.length > 0) {
       try {
         await gh.createReview(pr.number, pr.headSha, "", comments);
         posted = comments.length;
       } catch (e) {
-        if (!(e instanceof GitHubError) || e.status !== 422) throw e;
-        log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
-        for (const [i, c] of comments.entries()) {
-          const single: ReviewComment = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
-          try {
-            await gh.createReviewComment(pr.number, pr.headSha, single);
-            posted++;
-          } catch {
-            unplaced.push(toPost[i]!);
+        if (denied(e)) readOnly = true;
+        else if (!(e instanceof GitHubError) || e.status !== 422) throw e;
+        else {
+          log(`batch review rejected (${e.message.slice(0, 120)}); posting individually`);
+          for (const [i, c] of comments.entries()) {
+            const single: ReviewComment = { path: c.path, line: c.line, side: "RIGHT", body: c.body.replace(/`{3,}suggestion\n[\s\S]*?\n`{3,}\n*/g, "") };
+            try {
+              await gh.createReviewComment(pr.number, pr.headSha, single);
+              posted++;
+            } catch {
+              unplaced.push(toPost[i]!);
+            }
           }
         }
       }
+    }
+
+    // The overview is written last so it never takes budget from finding or checking defects.
+    let overview: string[] = [];
+    if ((cfg.summary || cfg.diagram) && !result.stats.incomplete && (!focus || focus.size > 0)) {
+      const w = await walkthrough({ files, title: pr.title, description: pr.body, config: cfg, router, log });
+      if (w) overview = formatWalkthrough({ files: cfg.summary ? w.files : [], diagram: cfg.diagram ? w.diagram : undefined });
     }
 
     const state: RunState = { sha: pr.headSha, tokens: spent + router.usage.inputTokens + router.usage.outputTokens, runs: (prev?.runs ?? 0) + 1 };
@@ -235,9 +258,24 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       usage: router.usage,
       providers: [...router.perProvider.keys()],
       incremental: !!prev,
+      overview,
     });
-    if (summary) await gh.updateIssueComment(summary.id, body);
-    else await gh.createIssueComment(pr.number, body);
+    if (!readOnly) {
+      try {
+        if (summary) await gh.updateIssueComment(summary.id, body);
+        else await gh.createIssueComment(pr.number, body);
+      } catch (e) {
+        if (!denied(e)) throw e;
+        readOnly = true;
+      }
+    }
+    if (readOnly) {
+      // Fork pull requests under `pull_request` get a read-only token. Findings
+      // still reach the author as annotations on the changed lines.
+      log("token cannot write to the pull request; reporting findings as annotations");
+      o.emit?.(formatAnnotations(fresh), body.replace(/<!--[\s\S]*?-->/g, "").trim());
+      return { status: "reviewed", readOnly: true, posted: 0, resolved, findings: fresh };
+    }
 
     log(`done: ${posted} posted, ${resolved} resolved, ${result.stats.rejected} rejected by verification, ${result.stats.ungrounded} ungrounded`);
     return { status: "reviewed", posted, resolved, findings: fresh };

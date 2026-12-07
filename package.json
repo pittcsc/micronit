@@ -1,5 +1,5 @@
 {
-  "name": "vigil",
+  "name": "micronit",
   "version": "0.1.0",
   "description": "Open-source AI pull request reviewer that runs entirely in GitHub Actions on free-tier or local models",
   "license": "MIT",
@@ -9,7 +9,7 @@
     "node": ">=22.6"
   },
   "bin": {
-    "vigil": "dist/cli.js"
+    "micronit": "dist/cli.js"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

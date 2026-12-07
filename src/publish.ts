@@ -12,8 +12,8 @@ import type { DiffFile, Finding, Usage } from "./types.ts";
  * comment, so a marker by another author means nothing.
  */
 
-const FINDING_MARK = /<!-- vigil:f v1 ([0-9a-f]{16}) -->/;
-const SUMMARY_MARK = /<!-- vigil:summary v1 ([A-Za-z0-9+/=]+) -->/;
+const FINDING_MARK = /<!-- micronit:f v1 ([0-9a-f]{16}) -->/;
+const SUMMARY_MARK = /<!-- micronit:summary v1 ([A-Za-z0-9+/=]+) -->/;
 
 export interface RunState {
   sha: string;
@@ -67,13 +67,24 @@ export function formatComment(f: Finding, files: Map<string, DiffFile>): ReviewC
     parts.push(`${fence}suggestion\n${f.suggestion.replace(/<!--/g, "<​!--")}\n${fence}`);
   }
   if (f.source === "static") parts.push(`<sub>Deterministic check \`${f.rule}\`</sub>`);
-  parts.push(`<!-- vigil:f v1 ${fingerprint(f, files)} -->`);
+  parts.push(`<!-- micronit:f v1 ${fingerprint(f, files)} -->`);
   const c: ReviewComment = { path: f.file, line: f.line, side: "RIGHT", body: parts.join("\n\n") };
   if (f.startLine < f.line) {
     c.start_line = f.startLine;
     c.start_side = "RIGHT";
   }
   return c;
+}
+
+const ADDRESSED_MARK = "<!-- micronit:addressed v1 -->";
+
+export function addressedReply(sha: string): string {
+  return `Addressed as of \`${sha.slice(0, 7)}\`.\n\n${ADDRESSED_MARK}`;
+}
+
+/** True when this reviewer already closed the thread by reply (it lacked permission to resolve it). */
+export function isAddressed(t: ReviewThread, self: string): boolean {
+  return t.lastAuthor === self && t.lastBody.includes(ADDRESSED_MARK);
 }
 
 export function findingMark(body: string): string | undefined {
@@ -122,10 +133,12 @@ export interface SummaryInput {
   usage: Usage;
   providers: string[];
   incremental: boolean;
+  /** Pre-rendered overview sections (change table, sequence diagram). */
+  overview?: string[];
 }
 
 export function formatSummary(i: SummaryInput): string {
-  const lines: string[] = ["### Vigil review"];
+  const lines: string[] = ["### Micronit review"];
   const sha = i.state.sha.slice(0, 7);
   if (i.posted === 0 && i.unplaced.length === 0) {
     lines.push(i.openEarlier > 0 ? `No new findings at \`${sha}\`. ${i.openEarlier} earlier finding${i.openEarlier === 1 ? " is" : "s are"} still open.` : `No findings at \`${sha}\`.`);
@@ -141,11 +154,35 @@ export function formatSummary(i: SummaryInput): string {
   }
   if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
   if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", …" : ""}`);
+  if (i.overview?.length) lines.push(...i.overview);
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(
     "",
     `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} · ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} · ${tokens.toLocaleString("en-US")} tokens${i.providers.length ? ` · ${i.providers.join(", ")}` : ""}</sub>`,
-    `<!-- vigil:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`,
+    `<!-- micronit:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`,
   );
   return lines.join("\n");
+}
+
+function escapeData(s: string): string {
+  return s.replace(/%/g, "%25").replace(/\r/g, "%0D").replace(/\n/g, "%0A");
+}
+
+function escapeProp(s: string): string {
+  return escapeData(s).replace(/:/g, "%3A").replace(/,/g, "%2C");
+}
+
+/**
+ * Findings as workflow-command annotations, for runs whose token cannot write
+ * to the pull request (fork pull requests under the `pull_request` event).
+ * Every value is escaped: an unescaped newline would let model- or
+ * repository-controlled text start a workflow command of its own.
+ */
+export function formatAnnotations(findings: Finding[]): string[] {
+  return findings.map((f) => {
+    const level = f.severity === "critical" || f.severity === "high" ? "error" : "warning";
+    const title = sanitize(`${SEVERITY_LABEL[f.severity]} · ${f.category}: ${f.title}`, 200);
+    const props = [`file=${escapeProp(f.file)}`, `line=${f.startLine}`, `endLine=${f.line}`, `title=${escapeProp(title)}`];
+    return `::${level} ${props.join(",")}::${escapeData(sanitize(f.body, 1500))}`;
+  });
 }

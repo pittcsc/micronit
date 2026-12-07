@@ -20,6 +20,9 @@ export interface ReviewThread {
   author: string;
   body: string;
   commentId: number;
+  /** Most recent comment in the thread. */
+  lastAuthor: string;
+  lastBody: string;
 }
 
 export interface ReviewComment {
@@ -48,6 +51,15 @@ export class GitHubError extends Error {
 
 type FetchFn = typeof fetch;
 
+/**
+ * GraphQL reports an app's login without the "[bot]" suffix that REST (and
+ * `viewer`) use. Without this, the reviewer would not recognise its own threads.
+ */
+function restLogin(author: { login: string; __typename: string } | null | undefined): string {
+  if (!author) return "";
+  return author.__typename === "Bot" && !author.login.endsWith("[bot]") ? `${author.login}[bot]` : author.login;
+}
+
 /** Minimal GitHub client: only the calls the reviewer makes. */
 export class GitHub {
   private token: string;
@@ -75,7 +87,7 @@ export class GitHub {
           authorization: `Bearer ${this.token}`,
           accept: "application/vnd.github+json",
           "x-github-api-version": "2022-11-28",
-          "user-agent": "vigil-review",
+          "user-agent": "micronit-review",
           ...(body === undefined ? {} : { "content-type": "application/json" }),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
@@ -119,6 +131,24 @@ export class GitHub {
     return { number: p.number, title: p.title, body: p.body ?? "", draft: p.draft, state: p.state, author: p.user?.login ?? "", baseSha: p.base.sha, headSha: p.head.sha };
   }
 
+  /**
+   * Open pull request whose head is `sha`. Used for workflow_run events, whose
+   * payload omits the pull request for forks. `headRepo` (owner/name) must match
+   * too, so a commit pushed elsewhere cannot point the review at another PR.
+   */
+  async findPullByHead(sha: string, headRepo?: string): Promise<number | undefined> {
+    for (let page = 1; page <= 5; page++) {
+      const rows = await this.request<{ number: number; head: { sha: string; repo: { full_name: string } | null } }[]>(
+        "GET",
+        `${this.base}/pulls?state=open&sort=updated&direction=desc&per_page=100&page=${page}`,
+      );
+      const hit = rows.find((p) => p.head.sha === sha && (!headRepo || p.head.repo?.full_name === headRepo));
+      if (hit) return hit.number;
+      if (rows.length < 100) break;
+    }
+    return undefined;
+  }
+
   /** The commit the PR diff is taken against. */
   async mergeBase(base: string, head: string): Promise<string> {
     const r = await this.request<{ merge_base_commit: { sha: string } }>("GET", `${this.base}/compare/${base}...${head}?per_page=1`);
@@ -147,21 +177,23 @@ export class GitHub {
                 path: string;
                 line: number | null;
                 originalLine: number | null;
-                comments: { nodes: { databaseId: number; body: string; author: { login: string } | null }[] };
+                comments: { nodes: { databaseId: number; body: string; author: { login: string; __typename: string } | null }[] };
+                latest: { nodes: { body: string; author: { login: string; __typename: string } | null }[] };
               }[];
             };
           };
         };
       };
       const r: Page = await this.graphql<Page>(
-        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login}}}}}}}}`,
+        `query($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){reviewThreads(first:100,after:$cursor){pageInfo{hasNextPage endCursor} nodes{id isResolved isOutdated path line originalLine comments(first:1){nodes{databaseId body author{login __typename}}} latest:comments(last:1){nodes{body author{login __typename}}}}}}}}`,
         { owner: this.owner, repo: this.repo, number, cursor },
       );
       const threads = r.repository.pullRequest.reviewThreads;
       for (const t of threads.nodes) {
         const first = t.comments.nodes[0];
         if (!first) continue;
-        out.push({ id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: first.author?.login ?? "", body: first.body, commentId: first.databaseId });
+        const last = t.latest.nodes[0];
+        out.push({ lastAuthor: restLogin(last?.author ?? first.author), lastBody: last?.body ?? first.body, id: t.id, isResolved: t.isResolved, isOutdated: t.isOutdated, path: t.path, line: t.line, originalLine: t.originalLine, author: restLogin(first.author), body: first.body, commentId: first.databaseId });
       }
       if (!threads.pageInfo.hasNextPage) break;
       cursor = threads.pageInfo.endCursor;
