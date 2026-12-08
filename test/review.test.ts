@@ -4,6 +4,7 @@ import { defaultConfig } from "../src/config.ts";
 import { parseDiff } from "../src/diff.ts";
 import { Repo } from "../src/git.ts";
 import { Router } from "../src/llm.ts";
+import { Fence, detectCap, detectMessages } from "../src/prompts.ts";
 import { dedupe, parseLookups, parseVerdict, review, validateCandidate } from "../src/review.ts";
 import type { Finding } from "../src/types.ts";
 import { fakeFetch, makeRepo, provider, type FakeCall } from "./helpers.ts";
@@ -350,5 +351,34 @@ test("with decision.skip_below, a part that the classifier scores very low gets 
     const cfg = { ...defaultConfig(), decision: { ...defaultConfig().decision, skipBelow: 0.15 } };
     const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.deepEqual([chat.calls.length, res.stats.triageSkipped, res.stats.incomplete], [expectCalls, expectCalls ? 0 : 1, undefined]);
+  }
+});
+
+test("detect_mode recall raises the finding cap in the prompt and in the reply; balanced is unchanged", async () => {
+  const input = { fence: new Fence(), instructions: "", title: "t", description: "", diff: "d", context: "", hints: [], otherFiles: [] };
+  const balanced = detectMessages(input)[0]!.content;
+  assert.equal(detectMessages({ ...input, mode: "balanced" })[0]!.content, balanced);
+  assert.ok(balanced.includes('- At most 8 findings, most important first. If there are none, return {"findings":[]}.'));
+  assert.ok(balanced.endsWith("Read every changed function in full and trace what it does with realistic input. A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list."));
+  assert.doesNotMatch(balanced, /moderate confidence/);
+
+  const recall = detectMessages({ ...input, mode: "recall" })[0]!.content;
+  assert.ok(recall.includes("- At most 15 findings, most important first."));
+  assert.doesNotMatch(recall, /At most 8 findings/);
+  assert.match(recall, /every defect you think is plausible, even at moderate confidence/);
+  assert.match(recall, /quote copied exactly from a numbered line in the diff/);
+  assert.match(recall, /Do not report style/);
+  // Everything outside the cap and the closing instruction is the same prompt.
+  const cut = (s: string) => s.slice(0, s.indexOf("- At most "));
+  assert.equal(cut(recall), cut(balanced));
+  assert.deepEqual([detectCap(), detectCap("balanced"), detectCap("recall")], [8, 8, 15]);
+
+  const { repo, files, headRef } = await setup();
+  for (const [mode, cap] of [["balanced", 8], ["recall", 15]] as const) {
+    // Twenty candidates whose quote is not in the diff: each one kept by the cap is counted as ungrounded.
+    const f = fakeFetch(() => ({ content: JSON.stringify({ findings: Array.from({ length: 20 }, () => candidate({ quote: "return db.orders.purge(id);" })) }) }));
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: { ...defaultConfig(), detectMode: mode }, router: router(f.fetch) });
+    assert.match(f.calls[0]!.body.messages[0]!.content, new RegExp(`At most ${cap} findings`));
+    assert.equal(res.stats.ungrounded, cap, mode);
   }
 });
