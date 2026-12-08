@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import type { DetectMode } from "./config.ts";
 import { RULES } from "./static.ts";
 import { CATEGORIES, type ChatMessage, type Finding } from "./types.ts";
 
@@ -124,6 +125,12 @@ export interface DetectInput {
   lens?: number;
   /** Defect families that a classifier scored as likely in this diff, most likely first. */
   likely?: string[];
+  mode?: DetectMode;
+}
+
+/** Most findings accepted from one detection reply. */
+export function detectCap(mode: DetectMode = "balanced"): number {
+  return mode === "recall" ? 15 : 8;
 }
 
 /**
@@ -137,6 +144,10 @@ export const DETECT_LENSES = [
 ];
 
 export function detectMessages(i: DetectInput): ChatMessage[] {
+  const closing =
+    i.mode === "recall"
+      ? "Report every defect you think is plausible, even at moderate confidence. A second reviewer checks each of your findings against the code, so a wrong report costs little and a missed defect costs a lot. Every finding still needs a quote copied exactly from a numbered line in the diff. Do not report style, naming or formatting nits. A change with no defect gets an empty list."
+      : "A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.";
   const system = `You are a senior engineer reviewing a pull request. Your job is to find real defects in the change.
 
 ${WHAT_TO_REPORT}
@@ -157,9 +168,9 @@ Rules for the fields:
 - Removed lines ("-") matter as much as added lines: a removed check, lock, validation or await is a defect if nothing replaces it. Removed lines have no number, so for such a defect give the nearest numbered line and quote that line.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
-- At most 8 findings, most important first. If there are none, return {"findings":[]}.
+- At most ${detectCap(i.mode)} findings, most important first. If there are none, return {"findings":[]}.
 
-${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}\n\n` : ""}Read every changed function in full and trace what it does with realistic input. A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.`;
+${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}\n\n` : ""}Read every changed function in full and trace what it does with realistic input. ${closing}`;
 
   const parts: string[] = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers; follow them)\n${i.instructions.trim()}`);

@@ -43,6 +43,7 @@ test("rejects typos, bad values and unsafe provider URLs", () => {
     "reveiw: {}",
     "review: { min_severity: urgent }",
     "review: { min_confidence: 7 }",
+    "review: { detect_mode: aggressive }",
     "review: { categories: [style] }",
     "providers: [nope]",
     "providers: [{ name: x, base_url: 'http://evil.example/v1', model: m }]",
@@ -92,4 +93,10 @@ test("paid models need a profile and a cap; the free profile never resolves one"
   // A custom paid provider with no prices cannot be costed, so it is not used.
   const custom = parseConfig("budget: { profile: budget, max_usd_per_review: 1 }\nproviders: [{ name: x, base_url: https://x.example/v1, model: m, api_key_env: OPENROUTER_API_KEY, paid: true }]");
   assert.deepEqual(resolveProviders(custom, env), []);
+});
+
+test("detect_mode defaults to balanced and accepts recall", () => {
+  assert.equal(defaultConfig().detectMode, "balanced");
+  assert.equal(parseConfig("review: { max_comments: 3 }").detectMode, "balanced");
+  assert.equal(parseConfig("review: { detect_mode: recall }").detectMode, "recall");
 });

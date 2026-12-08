@@ -3,7 +3,7 @@ import { ContextRetriever, renderSnippets } from "./context.ts";
 import { addedLines, commentableLines, estimateTokens, renderFileDiff, splitFile } from "./diff.ts";
 import type { Repo } from "./git.ts";
 import { BudgetExceeded, NoProviderAvailable, extractJson, type Router } from "./llm.ts";
-import { DETECT_SCHEMA, Fence, VERIFY_SCHEMA, detectMessages, lookupResultMessage, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
+import { DETECT_SCHEMA, Fence, detectCap, VERIFY_SCHEMA, detectMessages, lookupResultMessage, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
 import { runStaticAnalysis } from "./static.ts";
 import { CATEGORIES, SEVERITIES, type Category, type DiffFile, type Finding, type Severity } from "./types.ts";
 
@@ -436,6 +436,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
         lens: lensIndex,
+        mode: cfg.detectMode,
         likely: ranked.filter(([, p]) => p >= 0.6).map(([k]) => TRIAGE_LABELS[k]),
       });
       try {
@@ -459,7 +460,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
             continue;
           }
         }
-        const list = parsed.findings.slice(0, 8);
+        const list = parsed.findings.slice(0, detectCap(cfg.detectMode));
         for (const raw of list) {
           const f = validateCandidate(raw as RawCandidate, byPath, cfg);
           // A candidate for a file outside this chunk was not derived from its diff.
