@@ -44,9 +44,11 @@ const { values: args } = parseArgs({
     "no-triage": { type: "boolean", default: false },
     /** "model" asks a generative model; "decision" asks the decision model about each pair. */
     judge: { type: "string", default: "model" },
-    /** Use only providers whose name starts with this, e.g. "ollama". */
+    /** Use only the providers with these names, e.g. "gemini,groq" (first models only) or "groq,groq:qwen/qwen3.8-27b". */
     providers: { type: "string" },
     prefetch: { type: "boolean", default: false },
+    /** Continue a run with the same label: keep its finished cases, run the rest. For daily quotas. */
+    resume: { type: "boolean", default: false },
   },
 });
 
@@ -54,6 +56,13 @@ interface CaseResult {
   name: string;
   golden: number;
   findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; screen?: number; source: string; matched: boolean }[];
+  /** The case threw before it gave a result. It counts as zero defects found. */
+  failed?: string;
+  /**
+   * Indices of the known defects that were alive after each stage:
+   * some candidate described it, the candidate passed the decision gate, and it was published.
+   */
+  stages?: { detected: number[]; gated: number[]; published: number[] };
   /** Golden issues that some finding matched. */
   caught: number;
   seconds: number;
@@ -85,7 +94,7 @@ function config(): Config {
 }
 
 function newRouter(cfg: Config): Router {
-  const providers = resolveProviders(cfg, process.env).filter((p) => !args.providers || p.name.startsWith(args.providers));
+  const providers = resolveProviders(cfg, process.env).filter((p) => !args.providers || args.providers.split(",").includes(p.name));
   if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or MICRONIT_OLLAMA=1)");
   return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
     log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`),
@@ -246,8 +255,19 @@ async function runMartian(): Promise<CaseResult[]> {
   const judgeRouter = args.judge === "decision"
     ? new Router([], { maxInputTokens: 1e9, maxOutputTokens: 1, maxCalls: 1e6, maxWaitSeconds: 0 }, process.env, { decision: resolveDecision(defaultConfig(), process.env) })
     : newRouter(config());
+  const kept = new Map<string, CaseResult>();
+  const partialFile = join(HERE, "results", `${args.label ?? args.suite}.partial.json`);
+  if (args.resume && existsSync(partialFile)) {
+    for (const r of JSON.parse(readFileSync(partialFile, "utf8")) as CaseResult[]) if (!r.failed && !r.incomplete) kept.set(r.name, r);
+    console.error(`  resume: ${kept.size} finished case(s) kept`);
+  }
   for (const g of selected) {
     const name = g.url.replace("https://github.com/", "");
+    if (kept.has(name)) {
+      out.push(kept.get(name)!);
+      progress(out.at(-1)!);
+      continue;
+    }
     try {
       const pr = await preparePr(g.url);
       const { result, router, seconds } = await reviewOne(pr.repo, pr.base, pr.head, pr.title, pr.body);
@@ -257,10 +277,23 @@ async function runMartian(): Promise<CaseResult[]> {
       // Were any dropped candidates real? Ask the same judge, so the verifier's misses are visible.
       const droppedMatches = await judge(judgeRouter, g, result.rejected.map((r) => r.finding)).catch(() => []);
       const dropped = result.rejected.map((r, i) => ({ file: r.finding.file, line: r.finding.line, title: r.finding.title, verdict: r.verdict, confidence: r.confidence, screen: r.screen, wasReal: droppedMatches[i] !== null && droppedMatches[i] !== undefined }));
-      out.push(record(name, g.comments.length, findings, caught, seconds, router, result.stats, dropped));
+      const idx = (list: (number | null)[]): number[] => [...new Set(list.filter((x): x is number => x !== null && x !== undefined))].sort((a, b) => a - b);
+      const published = idx(matches);
+      const gated = idx([...published, ...droppedMatches.filter((_, i) => result.rejected[i]!.verdict !== "screened")]);
+      const detected = idx([...gated, ...droppedMatches]);
+      out.push({ ...record(name, g.comments.length, findings, caught, seconds, router, result.stats, dropped), stages: { detected, gated, published } });
       progress(out.at(-1)!);
+      if (args.resume && /quota|no provider can take|rate limited beyond/.test(result.stats.incomplete ?? "")) {
+        // The quota is used. More cases would only be partial; run again with --resume later.
+        console.error(`  stopped: ${result.stats.incomplete!.slice(0, 120)}`);
+        break;
+      }
     } catch (e) {
-      console.error(`  ${name}: failed: ${(e as Error).message.slice(0, 200)}`);
+      // A case that fails still has known defects. Leaving it out would raise the reported recall.
+      const failed = (e as Error).message.slice(0, 200);
+      console.error(`  ${name}: failed: ${failed}`);
+      out.push({ name, golden: g.comments.length, findings: [], caught: 0, seconds: 0, inputTokens: 0, outputTokens: 0, calls: 0, candidates: 0, rejected: 0, ungrounded: 0, lookups: 0, dropped: [], providers: [], failed });
+      progress(out.at(-1)!);
     }
   }
   return out;
@@ -317,6 +350,16 @@ function summarize(results: CaseResult[]) {
     /** Real bugs that detection found and a later stage threw away. */
     realDropped: results.reduce((n, r) => n + r.dropped.filter((d) => d.wasReal).length, 0),
     partialRuns: results.filter((r) => r.incomplete).length,
+    failedRuns: results.filter((r) => r.failed).length,
+    /** Where known defects are lost, over the runs that finished. Each number is defects still alive after the stage. */
+    survival: (() => {
+      const done = results.filter((r) => r.stages && !r.incomplete && !r.failed);
+      const sum = (k: "detected" | "gated" | "published"): number => done.reduce((n, r) => n + r.stages![k].length, 0);
+      const known = done.reduce((n, r) => n + r.golden, 0);
+      const found = done.reduce((n, r) => n + r.findings.length, 0);
+      const right = done.reduce((n, r) => n + r.findings.filter((f) => f.matched).length, 0);
+      return { finishedRuns: done.length, knownDefects: known, detected: sum("detected"), passedGate: sum("gated"), published: sum("published"), precision: found ? right / found : null, recall: known ? sum("published") / known : null };
+    })(),
     costUsdPerPr: 0,
   };
 }

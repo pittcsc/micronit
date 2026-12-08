@@ -210,6 +210,8 @@ The directory `bench/` contains the benchmark runner and two suites:
 node --experimental-strip-types bench/run.ts --suite local
 ```
 
+A pull request that fails counts as zero defects found. The result also shows how many known defects stay after each stage: detection, the decision gate, and publication.
+
 The runner measures precision, recall, the false positive rate on correct pull requests, time, and tokens for each pull request.
 
 Options of the runner:
@@ -218,7 +220,8 @@ Options of the runner:
 |---|---|
 | `--limit 10` | Runs only the first 10 pull requests. Use it when the daily quota is small. |
 | `--judge decision` | The decision model decides if a finding agrees with a known defect. This uses no quota of the generative models. |
-| `--providers ollama` | Uses only the providers whose name starts with this text. |
+| `--providers gemini,groq` | Uses only the providers with these names. A fallback model has the name `provider:model`. |
+| `--resume` | Continues a run that has the same `--label`. It keeps the pull requests that finished and runs the others. It stops when the daily quota is used. Run it again on the subsequent day. |
 | `--chunk-tokens 30000` | Sets `review.detect_chunk_tokens` for the run. |
 | `--passes 3` | Sets `review.detect_passes` for the run. |
 | `--no-context`, `--no-verify`, `--no-decision` | Stops one part of the pipeline, to measure its effect. |
