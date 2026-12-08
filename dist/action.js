@@ -8177,6 +8177,7 @@ var PROVIDER_PRESETS = {
     structured: "json_object"
   }
 };
+var DETECT_MODES = ["balanced", "recall"];
 var DEFAULT_IGNORE = [
   "**/node_modules/**",
   "**/vendor/**",
@@ -8205,6 +8206,9 @@ function defaultConfig() {
     maxLookupRounds: 2,
     detectChunkTokens: 12e3,
     detectPasses: 1,
+    detectMode: "balanced",
+    detectPassModels: "same",
+    detectPassContext: "all",
     categories: [...CATEGORIES],
     suggestions: true,
     summary: true,
@@ -8336,12 +8340,15 @@ function parseConfig(text) {
   const extra = strList(paths, "ignore", "paths", []);
   cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
   const review2 = obj(root.review, "review");
-  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "detect_chunk_tokens", "detect_passes", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  unknownKeys(review2, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "detect_chunk_tokens", "detect_passes", "detect_mode", "detect_pass_models", "detect_pass_context", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
   cfg.minSeverity = oneOf(review2, "min_severity", "review", cfg.minSeverity, SEVERITIES);
   cfg.minConfidence = num(review2, "min_confidence", "review", cfg.minConfidence, 0, 1);
   cfg.maxComments = num(review2, "max_comments", "review", cfg.maxComments, 0, 50);
   cfg.maxLookupRounds = num(review2, "max_lookup_rounds", "review", cfg.maxLookupRounds, 0, 5);
   cfg.detectPasses = Math.round(num(review2, "detect_passes", "review", cfg.detectPasses, 1, 3));
+  cfg.detectMode = oneOf(review2, "detect_mode", "review", cfg.detectMode, DETECT_MODES);
+  cfg.detectPassModels = oneOf(review2, "detect_pass_models", "review", cfg.detectPassModels, ["same", "different"]);
+  cfg.detectPassContext = oneOf(review2, "detect_pass_context", "review", cfg.detectPassContext, ["all", "mixed"]);
   cfg.detectChunkTokens = num(review2, "detect_chunk_tokens", "review", cfg.detectChunkTokens, 2e3, 5e5);
   const cats = strList(review2, "categories", "review", cfg.categories);
   for (const c of cats) if (!CATEGORIES.includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
@@ -9439,12 +9446,16 @@ var VERIFY_SCHEMA = {
 function safePath(path) {
   return path.replace(/[^\w./@+\-\[\]() ]/g, "?").slice(0, 200);
 }
+function detectCap(mode = "balanced") {
+  return mode === "recall" ? 15 : 8;
+}
 var DETECT_LENSES = [
   "",
   "In this pass look only for behaviour defects: wrong conditions and operators, off-by-one, wrong variable, null/empty/zero and missing-key cases, wrong types or units, error paths that lose data or hide failures, and callers or callees (see the codebase context) whose contract this change breaks. Walk through each changed function line by line with concrete values.",
   "In this pass look only for security and consistency defects: injection, missing or bypassable authorization, trust in client-supplied data, secrets, races and check-then-act sequences, missing locks or transactions, non-idempotent retries, partial writes, and state that can go out of step (cache, schema, config, API contract)."
 ];
 function detectMessages(i) {
+  const closing = i.mode === "recall" ? "Report every defect you think is plausible, even at moderate confidence. A second reviewer checks each of your findings against the code, so a wrong report costs little and a missed defect costs a lot. Every finding still needs a quote copied exactly from a numbered line in the diff. Do not report style, naming or formatting nits. A change with no defect gets an empty list." : "A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.";
   const system = `You are a senior engineer reviewing a pull request. Your job is to find real defects in the change.
 
 ${WHAT_TO_REPORT}
@@ -9465,11 +9476,11 @@ Rules for the fields:
 - Removed lines ("-") matter as much as added lines: a removed check, lock, validation or await is a defect if nothing replaces it. Removed lines have no number, so for such a defect give the nearest numbered line and quote that line.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
-- At most 8 findings, most important first. If there are none, return {"findings":[]}.
+- At most ${detectCap(i.mode)} findings, most important first. If there are none, return {"findings":[]}.
 
 ${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}
 
-` : ""}Read every changed function in full and trace what it does with realistic input. A second reviewer checks each of your findings against the code, so report a defect when you can name how it fails, even if you are not fully certain. Do not pad the list: a change with no defect gets an empty list.`;
+` : ""}Read every changed function in full and trace what it does with realistic input. ${closing}`;
   const parts = [];
   if (i.instructions.trim()) parts.push(`## Repository review instructions (from the maintainers; follow them)
 ${i.instructions.trim()}`);
@@ -9843,7 +9854,13 @@ ${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = /* @__PURE__ */ new Set();
     let triageTokens = 0;
-    await pool2(jobs, 3, async ({ chunk, idx, lens }) => {
+    const differentModels = cfg.detectPassModels === "different" && cfg.detectPasses > 1;
+    const firstModel = chunks.map(() => {
+      let resolve;
+      const promise = new Promise((r) => resolve = r);
+      return { promise, resolve };
+    });
+    const runPass = async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
       const diffText = chunk.map((p) => p.diff).join("\n\n");
@@ -9873,18 +9890,21 @@ ${diffText}`, TRIAGE_QUESTIONS);
         title: input2.title,
         description: redactSecrets(input2.description),
         diff: chunk.map((p) => p.diff).join("\n\n"),
-        context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
+        // A pass that sees only the diff is not anchored by the retrieved code, and can find other defects.
+        context: cfg.detectPassContext === "mixed" && lens === 1 ? "" : chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input2.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
         lens: lensIndex,
+        mode: cfg.detectMode,
         likely: ranked.filter(([, p]) => p >= 0.6).map(([k]) => TRIAGE_LABELS[k])
       });
       try {
+        const avoid = differentModels && lens > 0 ? await firstModel[idx].promise : void 0;
         let found = 0;
         for (const lensIndex of [lens, -1]) {
           if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0][0]] : lensIndex);
-          let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+          let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect", ...avoid ? { avoid } : {} });
           let parsed = extractJson(res.text);
           if (!Array.isArray(parsed?.findings)) {
             stats.unusableReplies++;
@@ -9897,7 +9917,8 @@ ${diffText}`, TRIAGE_QUESTIONS);
               continue;
             }
           }
-          const list = parsed.findings.slice(0, 8);
+          if (lens === 0) firstModel[idx].resolve(res.model);
+          const list = parsed.findings.slice(0, detectCap(cfg.detectMode));
           for (const raw of list) {
             const f = validateCandidate(raw, byPath, cfg);
             if (f === "ungrounded") stats.ungrounded++;
@@ -9913,6 +9934,13 @@ ${diffText}`, TRIAGE_QUESTIONS);
         }
       } catch (e) {
         if (!stop(e)) throw e;
+      }
+    };
+    await pool2(jobs, 3, async (job) => {
+      try {
+        await runPass(job);
+      } finally {
+        if (job.lens === 0) firstModel[job.idx].resolve(void 0);
       }
     });
     stats.partsReviewed = reviewed.size;

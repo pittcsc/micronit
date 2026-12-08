@@ -38,6 +38,14 @@ static:
   assert.ok(cfg.ignore.includes("docs/**") && cfg.ignore.includes("**/node_modules/**"));
 });
 
+test("detection pass diversity settings parse, and default to the current behaviour", () => {
+  assert.deepEqual([defaultConfig().detectPassModels, defaultConfig().detectPassContext], ["same", "all"]);
+  const cfg = parseConfig("review: { detect_passes: 2, detect_pass_models: different, detect_pass_context: mixed }");
+  assert.deepEqual([cfg.detectPasses, cfg.detectPassModels, cfg.detectPassContext], [2, "different", "mixed"]);
+  const same = parseConfig("review: { detect_pass_models: same, detect_pass_context: all }");
+  assert.deepEqual([same.detectPassModels, same.detectPassContext], ["same", "all"]);
+});
+
 test("rejects typos, bad values and unsafe provider URLs", () => {
   const bad = [
     "reveiw: {}",
@@ -45,6 +53,9 @@ test("rejects typos, bad values and unsafe provider URLs", () => {
     "review: { min_confidence: 7 }",
     "review: { detect_mode: aggressive }",
     "review: { categories: [style] }",
+    "review: { detect_pass_models: other }",
+    "review: { detect_pass_context: none }",
+    "review: { detect_pass_context: true }",
     "providers: [nope]",
     "providers: [{ name: x, base_url: 'http://evil.example/v1', model: m }]",
     "providers: [{ name: x, model: m }]",
