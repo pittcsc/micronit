@@ -135,7 +135,22 @@ Skip by threshold (highest probability of a part):
 - Calibration: the share of parts that hold a defect increases with the score (7% at 0.1 to 0.2, 24% at 0.3 to 0.5, 57% at 0.7 to 0.9), but the scores are low: most parts that hold a defect get less than 0.5.
 - Median latency of a decision request: 248 ms (90th percentile 331 ms).
 
-Not done yet: the independent check of the labels, all 16 hypotheses on all parts, opposite questions, selection of a threshold, and the held-out measurement.
+More passes on the same parts (`bench/decision-extra.ts`):
+
+- All 16 hypotheses on all parts (7,824 questions, not 2,662) gave no measured advantage. At a 30% budget: 67% [57, 77], against 64% for the four general questions. The interval of the difference includes 0 at all budgets but one (40%: 0 to 14 points).
+- A hypothesis got the same score when it was asked with 5 other questions and with 15. Thus the questions in one request do not change each other.
+- Opposite questions ("is the code free of ...") do not help the ranking. A part with a large difference between a question and its opposite holds a defect more frequently (3% of the most consistent parts, 31% at 0.2 to 0.35), but the ranking with this signal was not better at any budget.
+- In requests: a threshold of 0.15 removes 19% of the generative requests and keeps 97% of the located defects. A threshold of 0.2 removes 36% and keeps 90%.
+
+Independent check of the labels (`bench/decision-validate.ts`):
+
+- A second model (`nemotron-3-ultra-550b-a55b`) answered for 64 of the 115 located defects; the other requests reached the output limit. It said that the defect is in the assigned part for 64 of 64, and in a random other part of the same pull request for 3 of 63.
+- A lexical check on 107 defects: the assigned part contains a mean of 72% of the code names in the defect text, a random other part 11%. The assigned part was higher for 92 defects and lower for 2.
+- The hypothesis labels agree less: the first label from the decision model is in the set from the second model for 50 of 62 defects (mean Jaccard 0.54). Read the hypothesis-stage numbers with this in mind.
+
+Compare runs with `node --experimental-strip-types bench/compare.ts <baseline> <label> ...`. It uses only the pull requests that all runs have, and gives 95% intervals from a paired bootstrap of pull requests.
+
+Not done yet: selection of a threshold, the held-out measurement, and the generative comparison (recall mode, two passes) on the development pull requests.
 
 ## What the results changed
 

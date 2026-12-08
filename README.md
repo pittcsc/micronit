@@ -114,6 +114,9 @@ Other settings in the `review` section:
 | `max_lookup_rounds` | 2 | The number of times the second model call can ask for more code. |
 | `detect_chunk_tokens` | 12,000 | The maximum size of one detection call. |
 | `detect_passes` | 1 | A value of 2 or 3 adds detection calls that each look for one type of defect. These calls use more of the daily quota. |
+| `detect_mode` | `balanced` | Experiment. `recall` tells the detection call to report all defects that are possible (maximum 15, not 8). The verification step removes the incorrect ones. |
+| `detect_pass_models` | `same` | Experiment, for `detect_passes` of 2 or more. `different` makes the second pass prefer a model that did not answer the first pass. |
+| `detect_pass_context` | `all` | Experiment, for `detect_passes` of 2 or more. `mixed` gives the second pass only the diff, without code from the repository. |
 
 Use `instructions` to give the rules of your codebase. Both model calls get this text.
 
@@ -261,6 +264,8 @@ Options of the runner:
 | `--resume` | Continues a run that has the same `--label`. It keeps the pull requests that finished and runs the others. It stops when the daily quota is used. Run it again on the subsequent day. |
 | `--chunk-tokens 30000` | Sets `review.detect_chunk_tokens` for the run. |
 | `--passes 3` | Sets `review.detect_passes` for the run. |
+| `--split dev` | Martian suite only. `dev` uses the 37 pull requests for development. `heldout` uses the 13 that are kept for the final measurement. The default is `all`. |
+| `--set detectMode=recall` | Sets one configuration value for the run. Use it again for more values, for example `--set decision.skipBelow=0.15`. |
 | `--no-context`, `--no-verify`, `--no-decision` | Stops one part of the pipeline, to measure its effect. |
 
 [docs/BENCHMARK.md](docs/BENCHMARK.md) gives the method and the measured results:
