@@ -10367,6 +10367,10 @@ async function runOnPullRequest(o) {
     else if (result.stats.incomplete?.includes("token budget") && remainingForPr < cfg.limits.maxInputTokensPerRun) result.stats.incomplete = capMsg;
     else if (providers.length === 0)
       result.stats.incomplete = "no model API key is configured, so only deterministic checks ran. Add one free key (for example GEMINI_API_KEY) to the workflow.";
+    if ((await gh.getPull(pr.number)).state !== "open") {
+      log("the pull request was merged or closed during the review; nothing is posted");
+      return none("pull request was merged or closed during the review");
+    }
     const threads = ownThreads(await gh.listThreads(pr.number), self);
     for (const t of threads) {
       if (t.isResolved || !isAddressed(t, self)) continue;

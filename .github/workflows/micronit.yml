@@ -3,7 +3,8 @@ name: Micronit review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # "closed" starts a run that cancels a review still in progress when the pull request is merged or closed.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
 
 permissions:
   contents: read
@@ -18,11 +19,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      # Micronit comments as its GitHub App. A pull request from a fork has no secrets,
-      # so there it uses the workflow token.
+      # Micronit comments as its GitHub App. A pull request from a fork has no secrets, so this
+      # step is skipped there and Micronit uses the workflow token. In all other runs a
+      # failure of this step fails the job, so a bad key or a missing installation is seen.
       - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         id: app
-        continue-on-error: true
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           client-id: Iv23linipApd6MbKfg53
           private-key: ${{ secrets.MICRONIT_APP_PRIVATE_KEY }}

@@ -63,13 +63,15 @@ For production use, replace `@main` with a commit SHA.
 ### Optional settings
 
 - **Resolve threads.** Set `contents: write` in `permissions`. Micronit then resolves a thread when a later commit corrects the defect. With `contents: read`, GitHub does not let the workflow resolve threads. Micronit then adds one reply that says the defect is corrected.
+- **Merged pull requests.** Micronit posts nothing if the pull request was merged or closed while the review ran. To stop the job at once and not only its comments, add `closed` to the `pull_request` types, as [`examples/workflow.yml`](examples/workflow.yml) does: the new run cancels the one in progress and then ends.
 - **Review only on request.** Remove the `pull_request` trigger and keep only `issue_comment`. Micronit then runs only when a collaborator writes `@micronit review` or asks a question.
 - **A name and a logo.** With the workflow token, comments come from `github-actions[bot]`. To use your own name and logo, create a GitHub App in your organization (repository permissions: Contents read and write, Pull requests read and write; no webhook), install it on the repository, and save its private key as a secret. Then add this step before Micronit and pass the token:
 
   ```yaml
       - uses: actions/create-github-app-token@v3
         id: app
-        continue-on-error: true   # a pull request from a fork has no secrets
+        # A pull request from a fork has no secrets: skip the step there and use the workflow token.
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         with:
           client-id: <the client ID of your app>
           private-key: ${{ secrets.MICRONIT_APP_PRIVATE_KEY }}

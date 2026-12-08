@@ -12,7 +12,7 @@ import { git, makeRepo } from "./helpers.ts";
 const BOT = "github-actions[bot]";
 
 /** In-memory GitHub plus a chat endpoint, behind one fetch. */
-function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; noResolve?: boolean; risk?: number; noApprove?: boolean; llm: (system: string, user: string) => string }) {
+function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; noResolve?: boolean; risk?: number; noApprove?: boolean; closeAfterFirstRead?: boolean; llm: (system: string, user: string) => string }) {
   const state = {
     head: opts.head,
     issueComments: [] as { id: number; body: string; user: { login: string } }[],
@@ -24,6 +24,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
     risk: opts.risk ?? 0.05,
   };
   let ids = 100;
+  let pullReads = 0;
   const addThread = (c: { path: string; line: number; body: string }, login = BOT) =>
     state.threads.push({ id: `T${++ids}`, isResolved: false, isOutdated: false, path: c.path, line: c.line, originalLine: c.line, comments: { nodes: [{ databaseId: ids, body: c.body, author: { login: login.replace("[bot]", ""), __typename: login.endsWith("[bot]") ? "Bot" : "User" } }] }, latest: { nodes: [] as { body: string; author: { login: string; __typename: string } }[] } });
   const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
@@ -48,7 +49,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
     }
     const path = url.replace("https://api.github.com/repos/o/r", "").split("?")[0]!;
     if (path === "/pulls/7" && method === "GET")
-      return json({ number: 7, title: "Add delete", body: "", draft: !!opts.draft, state: "open", user: { login: opts.author ?? "dev" }, base: { sha: opts.base }, head: { sha: state.head } });
+      return json({ number: 7, title: "Add delete", body: "", draft: !!opts.draft, state: opts.closeAfterFirstRead && pullReads++ > 0 ? "closed" : "open", user: { login: opts.author ?? "dev" }, base: { sha: opts.base }, head: { sha: state.head } });
     if (path.startsWith("/compare/")) return json({ merge_base_commit: { sha: opts.base } });
     if (path === "/issues/7/comments" && method === "GET") return json(state.issueComments);
     if (path === "/issues/7/comments" && method === "POST") {
@@ -343,4 +344,13 @@ test("when GitHub refuses the approval, the review still completes and says why"
   const out = await w.run(KEYS);
   assert.equal(out.status, "reviewed");
   assert.match(w.state.issueComments[0]!.body, /GitHub refused the approval/);
+});
+
+test("a pull request that is merged while the review runs gets no comment", async () => {
+  const { dir, shas } = makeRepo([BASE, V1]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, closeAfterFirstRead: true, llm: llm(false) });
+  const out = await w.run();
+  assert.deepEqual([out.status, out.posted], ["skipped", 0]);
+  assert.match(out.reason!, /merged or closed during the review/);
+  assert.deepEqual([w.state.reviews, w.state.threads.length, w.state.issueComments.length], [0, 0, 0]);
 });

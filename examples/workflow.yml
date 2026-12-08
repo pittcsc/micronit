@@ -3,7 +3,8 @@ name: Micronit review
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # "closed" starts a run that cancels a review still in progress when the pull request is merged or closed.
+    types: [opened, synchronize, reopened, ready_for_review, closed]
   # Optional. Lets a collaborator write "@micronit <question>" or "@micronit review" on a pull request.
   issue_comment:
     types: [created]
