@@ -1,6 +1,7 @@
 import { appendFileSync, readFileSync } from "node:fs";
 import { GitHub } from "./github.ts";
 import { redact } from "./llm.ts";
+import { answerQuestion, parseCommand } from "./mention.ts";
 import { runOnPullRequest } from "./run.ts";
 import { SEVERITIES, type Severity } from "./types.ts";
 
@@ -21,7 +22,7 @@ const KEY_INPUTS: Record<string, string> = {
 interface EventPayload {
   pull_request?: { number: number };
   issue?: { number: number; pull_request?: unknown };
-  comment?: { body?: string; author_association?: string };
+  comment?: { body?: string; author_association?: string; user?: { login?: string } };
   workflow_run?: { event?: string; head_sha?: string; head_repository?: { full_name?: string }; pull_requests?: { number: number }[] };
 }
 
@@ -44,15 +45,18 @@ async function main(): Promise<number> {
   let prNumber = Number(input("pr-number")) || event.pull_request?.number;
   let force = input("force") === "true";
 
+  let question: string | undefined;
   if (!prNumber && event.issue?.pull_request && event.comment) {
     // Comment trigger: only people with write access may spend the model budget on demand.
     const allowed = ["OWNER", "MEMBER", "COLLABORATOR"].includes(event.comment.author_association ?? "");
-    if (!allowed || !/^\s*\/micronit\s+review\s*$/m.test(event.comment.body ?? "")) {
-      log("comment is not a /micronit review command from a collaborator; nothing to do");
+    const command = allowed ? parseCommand(event.comment.body ?? "") : undefined;
+    if (!command) {
+      log("comment is not a Micronit command from a collaborator; nothing to do");
       return 0;
     }
     prNumber = event.issue.number;
-    force = true;
+    if (command.kind === "ask") question = command.question;
+    else force = true;
   }
   const gh = new GitHub({ token, repository: env.GITHUB_REPOSITORY ?? "", apiUrl: env.GITHUB_API_URL });
 
@@ -70,11 +74,17 @@ async function main(): Promise<number> {
     return 0;
   }
 
+  const serverUrl = (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, "");
+  if (question !== undefined) {
+    await answerQuestion({ gh, prNumber, question, asker: event.comment?.user?.login ?? "a collaborator", env, serverUrl, token, log });
+    return 0;
+  }
+
   const outcome = await runOnPullRequest({
     gh,
     prNumber,
     env,
-    serverUrl: (env.GITHUB_SERVER_URL ?? "https://github.com").replace(/\/+$/, ""),
+    serverUrl,
     token,
     sarifPath: input("sarif") || undefined,
     force,

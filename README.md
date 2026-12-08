@@ -63,7 +63,10 @@ For production use, replace `@main` with a commit SHA.
 ### Optional settings
 
 - **Resolve threads.** Set `contents: write` in `permissions`. Micronit then resolves a thread when a later commit corrects the defect. With `contents: read`, GitHub does not let the workflow resolve threads. Micronit then adds one reply that says the defect is corrected.
-- **Review on request.** Add an `issue_comment` trigger with `types: [created]`. A collaborator can then write the comment `/micronit review` on a pull request.
+- **Ask Micronit in a comment.** Add an `issue_comment` trigger with `types: [created]` (see [`examples/workflow.yml`](examples/workflow.yml)). A collaborator can then write a comment on a pull request:
+  - `@micronit review` (or `/micronit review`) starts a new full review of the current commit.
+  - `@micronit <question>`, for example `@micronit does this change the role check?`, gets an answer in a new comment. Micronit reads the diff for the answer. It does not read the rest of the repository for a question.
+  - Only the owner, members and collaborators can do this. Comments from other people are ignored, so they cannot use your model quota. `@micronit` is not a GitHub account, so GitHub does not suggest the name when you type it.
 
 ### Pull requests from forks
 
