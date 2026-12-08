@@ -115,6 +115,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     tier: "strong",
     fallbackModels: [{ model: "nvidia/nemotron-3-ultra-550b-a55b", tier: "strong" }],
     apiKeyEnv: "NVIDIA_API_KEY",
+    // Measured: a reasoning model here took 24 seconds for a very small request.
+    timeoutSeconds: 300,
     rpm: 30,
     tpm: 200_000,
     maxInputTokens: 60_000,
@@ -505,7 +507,7 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
         inputPrice: m.inputPrice ?? p.inputPrice,
         outputPrice: m.outputPrice ?? p.outputPrice,
         fallbackModels: undefined,
-        timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS),
+        timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, Math.max(FALLBACK_TIMEOUT_SECONDS, (p.timeoutSeconds ?? 120) / 2)),
       });
     }
   }

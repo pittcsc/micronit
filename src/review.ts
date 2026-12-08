@@ -424,12 +424,14 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0]![0]] : lensIndex);
         const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
-        const parsed = extractJson(res.text) as { findings?: unknown } | undefined;
+        const json = extractJson(res.text) as unknown;
+        // Valid JSON with no findings in it ({}, {"findings":null}, []) is an answer: "none".
+        const parsed = Array.isArray(json) ? { findings: json } : typeof json === "object" && json !== null ? { findings: (json as { findings?: unknown }).findings ?? [] } : undefined;
         const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
         if (!parsed || !Array.isArray(parsed.findings)) {
           // No usable answer is not the same as "no defects": these parts stay unreviewed.
           stats.unusableReplies++;
-          log(`chunk ${idx + 1}: reply was not usable JSON`);
+          log(`chunk ${idx + 1}: reply from ${res.provider} was not usable JSON: ${JSON.stringify(res.text.slice(0, 160))}`);
           continue;
         }
         for (const raw of list) {

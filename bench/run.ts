@@ -114,7 +114,7 @@ async function reviewOne(repo: Repo, base: string, head: string, title: string, 
   const ignored = makeIgnore(cfg.ignore);
   const files = parseDiff(await repo.diff(base, head)).filter((f) => !ignored(f.path));
   const started = Date.now();
-  const result = await review({ repo, headRef: head, files, title, description, config: cfg, router, skipVerify: args["no-verify"] });
+  const result = await review({ repo, headRef: head, files, title, description, config: cfg, router, skipVerify: args["no-verify"] , log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`) });
   return { result, router, files, seconds: (Date.now() - started) / 1000 };
 }
 

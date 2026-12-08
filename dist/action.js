@@ -8122,6 +8122,8 @@ var PROVIDER_PRESETS = {
     tier: "strong",
     fallbackModels: [{ model: "nvidia/nemotron-3-ultra-550b-a55b", tier: "strong" }],
     apiKeyEnv: "NVIDIA_API_KEY",
+    // Measured: a reasoning model here took 24 seconds for a very small request.
+    timeoutSeconds: 300,
     rpm: 30,
     tpm: 2e5,
     maxInputTokens: 6e4,
@@ -8418,7 +8420,7 @@ function resolveProviders(cfg, env) {
         inputPrice: m.inputPrice ?? p.inputPrice,
         outputPrice: m.outputPrice ?? p.outputPrice,
         fallbackModels: void 0,
-        timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS)
+        timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, Math.max(FALLBACK_TIMEOUT_SECONDS, (p.timeoutSeconds ?? 120) / 2))
       });
     }
   }
@@ -9864,11 +9866,12 @@ ${diffText}`, TRIAGE_QUESTIONS);
           if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0][0]] : lensIndex);
           const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
-          const parsed = extractJson(res.text);
+          const json = extractJson(res.text);
+          const parsed = Array.isArray(json) ? { findings: json } : typeof json === "object" && json !== null ? { findings: json.findings ?? [] } : void 0;
           const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
           if (!parsed || !Array.isArray(parsed.findings)) {
             stats.unusableReplies++;
-            log(`chunk ${idx + 1}: reply was not usable JSON`);
+            log(`chunk ${idx + 1}: reply from ${res.provider} was not usable JSON: ${JSON.stringify(res.text.slice(0, 160))}`);
             continue;
           }
           for (const raw of list) {
