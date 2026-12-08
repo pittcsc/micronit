@@ -3,7 +3,8 @@ import { test } from "node:test";
 import { defaultConfig } from "../src/config.ts";
 import { parseDiff } from "../src/diff.ts";
 import { Repo } from "../src/git.ts";
-import { Router } from "../src/llm.ts";
+import { Router, type ChatRequest } from "../src/llm.ts";
+import { DETECT_LENSES } from "../src/prompts.ts";
 import { dedupe, parseLookups, parseVerdict, review, validateCandidate } from "../src/review.ts";
 import type { Finding } from "../src/types.ts";
 import { fakeFetch, makeRepo, provider, type FakeCall } from "./helpers.ts";
@@ -351,4 +352,66 @@ test("with decision.skip_below, a part that the classifier scores very low gets 
     const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.deepEqual([chat.calls.length, res.stats.triageSkipped, res.stats.incomplete], [expectCalls, expectCalls ? 0 : 1, undefined]);
   }
+});
+
+/** Runs a review with two models available and returns the detection requests of pass 1 and pass 2, as the router got them. */
+async function twoPasses(over: Record<string, unknown>) {
+  const { repo, files, headRef } = await setup();
+  const f = fakeFetch((c) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : JSON.stringify({ findings: [candidate()] }) }));
+  const r = new Router([provider({ model: "m1" }), provider({ name: "p2", baseUrl: "https://p2.example/v1", model: "m2" })], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f.fetch });
+  const reqs: ChatRequest[] = [];
+  const chat = r.chat.bind(r);
+  r.chat = (req) => (reqs.push(req), chat(req));
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: { ...defaultConfig(), detectPasses: 2, ...over }, router: r });
+  const detect = reqs.filter((q) => q.stage === "detect");
+  assert.equal(detect.length, 2);
+  const second = (q: { messages: { content: string }[] }) => q.messages[0]!.content.includes(DETECT_LENSES[1]!);
+  const models = f.calls.filter((c) => !isVerify(c)).sort((a, b) => Number(second(a.body)) - Number(second(b.body))).map((c) => c.body.model);
+  return { res, pass1: detect.find((q) => !second(q))!, pass2: detect.find(second)!, models };
+}
+
+test("by default both detection passes get the context and name no model to avoid", async () => {
+  const { res, pass1, pass2, models } = await twoPasses({});
+  for (const q of [pass1, pass2]) {
+    assert.equal("avoid" in q, false);
+    assert.match(q.messages[1]!.content, /## Codebase context/);
+  }
+  assert.deepEqual(models, ["m1", "m1"]);
+  // The same defect from both passes is still one finding.
+  assert.deepEqual([res.findings.length, res.stats.candidates, res.stats.partsReviewed], [1, 1, res.stats.parts]);
+});
+
+test("with detect_pass_models: different, the second pass avoids the model that answered the first", async () => {
+  const { res, pass1, pass2, models } = await twoPasses({ detectPassModels: "different" });
+  assert.equal("avoid" in pass1, false);
+  assert.equal(pass2.avoid, "m1");
+  assert.deepEqual(models, ["m1", "m2"]);
+  assert.match(pass2.messages[1]!.content, /## Codebase context/);
+  assert.deepEqual([res.findings.length, res.stats.candidates, res.stats.partsReviewed, res.stats.incomplete], [1, 1, res.stats.parts, undefined]);
+
+  // With one pass there is no second request to change.
+  const { repo, files, headRef } = await setup();
+  const f = fakeFetch((c) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : JSON.stringify({ findings: [candidate()] }) }));
+  await review({ repo, headRef, files, title: "t", description: "", config: { ...defaultConfig(), detectPassModels: "different" }, router: router(f.fetch) });
+  assert.equal(f.calls.filter((c) => !isVerify(c)).length, 1);
+});
+
+test("with detect_pass_models: different, a first pass with no usable answer does not block the second", async () => {
+  const { repo, files, headRef } = await setup();
+  const second = (c: FakeCall) => c.body.messages[0]!.content.includes(DETECT_LENSES[1]!);
+  const f = fakeFetch((c) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : second(c) ? JSON.stringify({ findings: [candidate()] }) : "{}" }));
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: { ...defaultConfig(), detectPasses: 2, detectPassModels: "different" }, router: router(f.fetch) });
+  // The part counts as reviewed because one pass answered.
+  assert.deepEqual([res.findings.length, res.stats.unusableReplies, res.stats.partsReviewed, res.stats.incomplete], [1, 2, res.stats.parts, undefined]);
+});
+
+test("with detect_pass_context: mixed, the second pass gets the diff without the retrieved context", async () => {
+  const { res, pass1, pass2 } = await twoPasses({ detectPassContext: "mixed" });
+  assert.match(pass1.messages[1]!.content, /## Codebase context/);
+  assert.match(pass1.messages[1]!.content, /sessions\.get\(req\.cookies\.sid\)/);
+  assert.doesNotMatch(pass2.messages[1]!.content, /## Codebase context/);
+  assert.doesNotMatch(pass2.messages[1]!.content, /sessions\.get\(req\.cookies\.sid\)/);
+  assert.match(pass2.messages[1]!.content, /   11 \+   return db\.orders\.delete\(id\);/);
+  assert.equal("avoid" in pass2, false);
+  assert.deepEqual([res.findings.length, res.stats.candidates, res.stats.partsReviewed], [1, 1, res.stats.parts]);
 });

@@ -400,7 +400,14 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = new Set<number>();
     let triageTokens = 0;
-    await pool(jobs, 3, async ({ chunk, idx, lens }) => {
+    const differentModels = cfg.detectPassModels === "different" && cfg.detectPasses > 1;
+    // Later passes of a chunk wait here for the model that answered its first pass.
+    const firstModel = chunks.map(() => {
+      let resolve!: (model: string | undefined) => void;
+      const promise = new Promise<string | undefined>((r) => (resolve = r));
+      return { promise, resolve };
+    });
+    const runPass = async ({ chunk, idx, lens }: (typeof jobs)[number]): Promise<void> => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
       // The decision model reads the diff first. Its estimate tells the detector what to
@@ -432,13 +439,15 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         title: input.title,
         description: redactSecrets(input.description),
         diff: chunk.map((p) => p.diff).join("\n\n"),
-        context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
+        // A pass that sees only the diff is not anchored by the retrieved code, and can find other defects.
+        context: cfg.detectPassContext === "mixed" && lens === 1 ? "" : chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
         lens: lensIndex,
         likely: ranked.filter(([, p]) => p >= 0.6).map(([k]) => TRIAGE_LABELS[k]),
       });
       try {
+        const avoid = differentModels && lens > 0 ? await firstModel[idx]!.promise : undefined;
         let found = 0;
         for (const lensIndex of [lens, -1]) {
           // Second request: only when the first found nothing and the classifier is nearly sure.
@@ -446,7 +455,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0]![0]] : lensIndex);
         // Only {"findings":[...]} is an answer. An empty reply, {}, null or prose is a failed
         // request, never "no defects": it is asked again once, and then the part stays unreviewed.
-        let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+        let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect", ...(avoid ? { avoid } : {}) });
         let parsed = extractJson(res.text) as { findings?: unknown } | undefined;
         if (!Array.isArray(parsed?.findings)) {
           stats.unusableReplies++;
@@ -459,6 +468,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
             continue;
           }
         }
+        if (lens === 0) firstModel[idx]!.resolve(res.model);
         const list = parsed.findings.slice(0, 8);
         for (const raw of list) {
           const f = validateCandidate(raw as RawCandidate, byPath, cfg);
@@ -477,6 +487,14 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         }
       } catch (e) {
         if (!stop(e)) throw e;
+      }
+    };
+    await pool(jobs, 3, async (job) => {
+      try {
+        await runPass(job);
+      } finally {
+        // A first pass that ended without an answer must not leave the later passes waiting.
+        if (job.lens === 0) firstModel[job.idx]!.resolve(undefined);
       }
     });
     stats.partsReviewed = reviewed.size;

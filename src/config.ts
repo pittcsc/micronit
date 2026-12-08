@@ -183,6 +183,10 @@ export interface Config {
   detectChunkTokens: number;
   /** Detection passes per chunk (1-3). Pass 1 is general; passes 2 and 3 each look for one family of defect. */
   detectPasses: number;
+  /** "different": passes after the first prefer a model other than the one that answered the first pass of the chunk. */
+  detectPassModels: "same" | "different";
+  /** "mixed": the second pass of each chunk gets the diff only, without retrieved repository context. */
+  detectPassContext: "all" | "mixed";
   categories: Category[];
   suggestions: boolean;
   /** Per-file change table in the summary comment. */
@@ -254,6 +258,8 @@ export function defaultConfig(): Config {
     maxLookupRounds: 2,
     detectChunkTokens: 12_000,
     detectPasses: 1,
+    detectPassModels: "same",
+    detectPassContext: "all",
     categories: [...CATEGORIES],
     suggestions: true,
     summary: true,
@@ -400,12 +406,14 @@ export function parseConfig(text: string | undefined): Config {
   cfg.ignore = bool(paths, "ignore_defaults", "paths", true) ? [...DEFAULT_IGNORE, ...extra] : extra;
 
   const review = obj(root.review, "review");
-  unknownKeys(review, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "detect_chunk_tokens", "detect_passes", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
+  unknownKeys(review, ["min_severity", "min_confidence", "max_comments", "max_lookup_rounds", "detect_chunk_tokens", "detect_passes", "detect_pass_models", "detect_pass_context", "categories", "suggestions", "summary", "diagram", "resolve_outdated", "skip_drafts", "skip_authors"], "review");
   cfg.minSeverity = oneOf(review, "min_severity", "review", cfg.minSeverity, SEVERITIES);
   cfg.minConfidence = num(review, "min_confidence", "review", cfg.minConfidence, 0, 1);
   cfg.maxComments = num(review, "max_comments", "review", cfg.maxComments, 0, 50);
   cfg.maxLookupRounds = num(review, "max_lookup_rounds", "review", cfg.maxLookupRounds, 0, 5);
   cfg.detectPasses = Math.round(num(review, "detect_passes", "review", cfg.detectPasses, 1, 3));
+  cfg.detectPassModels = oneOf(review, "detect_pass_models", "review", cfg.detectPassModels, ["same", "different"] as const);
+  cfg.detectPassContext = oneOf(review, "detect_pass_context", "review", cfg.detectPassContext, ["all", "mixed"] as const);
   cfg.detectChunkTokens = num(review, "detect_chunk_tokens", "review", cfg.detectChunkTokens, 2_000, 500_000);
   const cats = strList(review, "categories", "review", cfg.categories);
   for (const c of cats) if (!(CATEGORIES as readonly string[]).includes(c)) throw new ConfigError(`review.categories: unknown category "${c}"`);
