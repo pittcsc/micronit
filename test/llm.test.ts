@@ -298,3 +298,31 @@ test("a paid model is used only under a cap, after the free models, and never pa
   await r.chat(req);
   assert.equal(r.costUsd, 0.25);
 });
+
+test("after one model of a service fails, the other models of that service go after a healthy service", async () => {
+  const c = clock();
+  let down = true;
+  const f = fakeFetch((call) => (call.url.includes("p1.") && down ? { status: 503 } : { content: "ok" }));
+  const strong = provider({ name: "a-strong", tier: "strong" });
+  const standard = provider({ name: "a-standard", model: "m-std", tier: "standard" });
+  const other = provider({ name: "b-strong", baseUrl: "https://p2.example/v1", apiKeyEnv: "P2_KEY", tier: "strong" });
+  const r = new Router([strong, standard, other], budget, env, { fetch: f.fetch, ...c });
+  assert.equal((await r.chat(req)).provider, "b-strong");
+  // Verification prefers the standard tier, but that model is on the service that just failed.
+  const verify = { ...req, stage: "verify" as const };
+  assert.equal((await r.chat(verify)).provider, "b-strong");
+  assert.equal(f.calls.filter((x) => x.url.includes("p1.")).length, 1);
+  // Two minutes later the service gets its normal place back.
+  down = false;
+  c.advance(121_000);
+  assert.equal((await r.chat(verify)).provider, "a-standard");
+});
+
+test("a service with trouble is still used when it is the only one", async () => {
+  const c = clock();
+  let n = 0;
+  const f = fakeFetch(() => (n++ === 0 ? { status: 503 } : { content: "ok" }));
+  const r = new Router([provider({ name: "a-strong", tier: "strong" }), provider({ name: "a-standard", model: "m-std", tier: "standard" })], budget, env, { fetch: f.fetch, ...c });
+  assert.equal((await r.chat({ ...req, stage: "verify" })).text, "ok");
+  assert.equal(f.calls.length, 2);
+});

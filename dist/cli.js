@@ -8061,6 +8061,14 @@ var BudgetExceeded = class extends Error {
 var NoProviderAvailable = class extends Error {
 };
 var DETECT_PATIENCE_MS = 2e4;
+var HOST_TROUBLE_MS = 12e4;
+function hostOf(url) {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+}
 function rank(stage, tier, quality) {
   const t = tier ?? "standard";
   const table = stage === "detect" ? { strong: 0, standard: 1, light: 2 } : stage === "verify" ? quality ? { strong: 0, standard: 1, light: 2 } : { standard: 0, strong: 1, light: 2 } : { light: 0, standard: 1, strong: 2 };
@@ -8076,6 +8084,8 @@ var Router = class {
   costUsd = 0;
   states;
   waitedMs = 0;
+  /** When each service last failed with an overload, a network error or a timeout. A success clears it. */
+  hostTrouble = /* @__PURE__ */ new Map();
   decision;
   decisionKey = "";
   decisionFailures = 0;
@@ -8178,7 +8188,8 @@ var Router = class {
     const key = (i) => {
       const c = this.states[i].cfg;
       const paid = c.paid ? this.budget.paidFirst ? -1 : 1 : 0;
-      return paid * 100 + rank(req.stage, c.tier, !!this.budget.paidFirst) * 10 + (req.avoid && c.model === req.avoid ? 1 : 0);
+      const troubled = this.now() - (this.hostTrouble.get(hostOf(c.baseUrl)) ?? -Infinity) < HOST_TROUBLE_MS ? 1 : 0;
+      return paid * 100 + troubled * 30 + rank(req.stage, c.tier, !!this.budget.paidFirst) * 10 + (req.avoid && c.model === req.avoid ? 1 : 0);
     };
     return this.states.map((_, i) => i).sort((a, b) => key(a) - key(b) || a - b);
   }
@@ -8244,6 +8255,7 @@ var Router = class {
         const res = await this.send(s, req);
         this.log(`${req.stage} via ${s.cfg.name}: ${((this.now() - sentAt) / 1e3).toFixed(1)}s, ${res.inputTokens || promptTokens} in / ${res.outputTokens} out`);
         s.failures = 0;
+        this.hostTrouble.delete(hostOf(s.cfg.baseUrl));
         this.record(s.cfg.name, res.inputTokens || promptTokens, res.outputTokens);
         if (s.cfg.paid) this.costUsd += Math.max(res.costUsd ?? 0, price(s.cfg, res.inputTokens || promptTokens, res.outputTokens));
         return res;
@@ -8264,6 +8276,7 @@ var Router = class {
           req = { ...req, retriedTruncation: true, maxOutputTokens: Math.min((req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2, s.cfg.maxOutputTokens * 2) };
           continue;
         }
+        if (err.kind === "transient") this.hostTrouble.set(hostOf(s.cfg.baseUrl), this.now());
         if (err.kind === "auth") s.dead = true;
         else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > Math.max(3e5, this.budget.maxWaitSeconds * 1e3 - this.waitedMs)) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
