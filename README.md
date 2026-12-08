@@ -63,6 +63,22 @@ For production use, replace `@main` with a commit SHA.
 ### Optional settings
 
 - **Resolve threads.** Set `contents: write` in `permissions`. Micronit then resolves a thread when a later commit corrects the defect. With `contents: read`, GitHub does not let the workflow resolve threads. Micronit then adds one reply that says the defect is corrected.
+- **Review only on request.** Remove the `pull_request` trigger and keep only `issue_comment`. Micronit then runs only when a collaborator writes `@micronit review` or asks a question.
+- **A name and a logo.** With the workflow token, comments come from `github-actions[bot]`. To use your own name and logo, create a GitHub App in your organization (repository permissions: Contents read and write, Pull requests read and write; no webhook), install it on the repository, and save its private key as a secret. Then add this step before Micronit and pass the token:
+
+  ```yaml
+      - uses: actions/create-github-app-token@v3
+        id: app
+        continue-on-error: true   # a pull request from a fork has no secrets
+        with:
+          client-id: <the client ID of your app>
+          private-key: ${{ secrets.MICRONIT_APP_PRIVATE_KEY }}
+      - uses: pittcsc/micronit@main
+        with:
+          github-token: ${{ steps.app.outputs.token || github.token }}
+  ```
+
+  Micronit finds its earlier comments by account name. After the change, it posts one new summary on pull requests that it reviewed before.
 - **Ask Micronit in a comment.** Add an `issue_comment` trigger with `types: [created]` (see [`examples/workflow.yml`](examples/workflow.yml)). A collaborator can then write a comment on a pull request:
   - `@micronit review` (or `/micronit review`) starts a new full review of the current commit.
   - `@micronit <question>`, for example `@micronit does this change the role check?`, gets an answer in a new comment. Micronit reads the diff for the answer. It does not read the rest of the repository for a question.
