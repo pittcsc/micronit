@@ -70,6 +70,19 @@ Model: `gemini-3.5-flash-lite` for detection and verification, `gemini-decision-
 
 A third run used `qwen3:8b` on a laptop for detection and verification, on the first 10 pull requests. The decision model was the gate and the judge. The result: 2 candidates, 1 finding, 0 known defects found. The median time was 473 seconds, and 3 of the 10 runs did not finish. A model of this size is not sufficient for real pull requests.
 
+### After the coverage corrections (2026-12-08)
+
+These runs use the corrected pipeline: large diffs are divided and reviewed in full, changes that only remove lines are reviewed, and a reply that is not valid does not count as a review. The judge is the decision model. The daily quota stopped each run early, thus the samples are small. Do not compare them with the runs above.
+
+| Model | Pull requests | Known defects | Found | Findings | Correct findings |
+|---|---|---|---|---|---|
+| `openai/gpt-oss-120b` (Groq), before the corrections | 3 with most of the diff reviewed | 11 | 3 | 11 | 9 (6 were the same defect at different lines) |
+| `qwen/qwen3.8-27b` (Groq), after the corrections | 3 (2 not complete) | 11 | 3 | 9 | 7 |
+
+On the one pull request that finished, 2 of 4 known defects were detected, 1 passed the decision gate, and 1 was published.
+
+The runner can continue a run on the subsequent day (`--resume`). A full run on a strong model needs approximately one week of free quota.
+
 For reference, the F1 values that the benchmark data gives for other tools are: Qodo 0.64, Cubic 0.62, Augment 0.62, Greptile 0.52, Cursor Bugbot 0.51, GitHub Copilot 0.50, Claude Code 0.49, CodeRabbit 0.44. These tools use paid frontier models.
 
 **Conclusion.** With the lite model, Micronit posts few comments and most of them are correct. It finds a small part of the defects in large real pull requests. It does not find as many defects as the paid tools.

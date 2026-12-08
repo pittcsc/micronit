@@ -78,7 +78,9 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     tpm: 7_500,
     maxInputTokens: 4_500,
     maxOutputTokens: 3_000,
-    structured: "json_object",
+    // Measured: Groq's JSON mode refused 7 of 30 replies ("Failed to generate JSON").
+    // The same prompts without it gave valid JSON, which Micronit validates itself.
+    structured: "none",
   },
   openrouter: {
     name: "openrouter",
