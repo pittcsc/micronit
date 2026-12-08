@@ -7422,6 +7422,8 @@ var PROVIDER_PRESETS = {
     name: "groq",
     baseUrl: "https://api.groq.com/openai/v1",
     model: "openai/gpt-oss-120b",
+    // Measured 2026-12: each model has its own limit of tokens per day.
+    fallbackModels: ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7500,
@@ -7672,9 +7674,8 @@ function resolveProviders(cfg, env) {
       }
     }
   }
-  const out = [];
+  const out = chosen.map((p) => ({ ...p, fallbackModels: void 0 }));
   for (const p of chosen) {
-    out.push({ ...p, fallbackModels: void 0 });
     for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: void 0, timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS) });
   }
   return out;
@@ -8081,13 +8082,18 @@ var Router = class {
         lastError = `${s.cfg.name}: ${err.message}`;
         this.log(`provider ${s.cfg.name} failed after ${((this.now() - sentAt) / 1e3).toFixed(1)}s: ${err.message.split("\n")[0].slice(0, 160)}`);
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "format" && !req.plain) {
+          s.failures = 0;
+          req = { ...req, plain: true };
+          continue;
+        }
         if (err.kind === "truncated" && !req.retriedTruncation) {
           s.failures = 0;
           req = { ...req, retriedTruncation: true, maxOutputTokens: Math.min((req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2, s.cfg.maxOutputTokens * 2) };
           continue;
         }
         if (err.kind === "auth") s.dead = true;
-        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 3e5) s.dead = true;
+        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > Math.max(3e5, this.budget.maxWaitSeconds * 1e3 - this.waitedMs)) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 2e4, 9e4);
         else if (/timeout/i.test(err.message) && this.states.some((o) => o !== s && !o.dead)) s.dead = true;
         else if (err.kind === "fatal" ? ++s.failures >= 2 : ++s.failures >= 5) s.dead = true;
@@ -8114,7 +8120,8 @@ var Router = class {
       max_tokens: req.retriedTruncation ? req.maxOutputTokens ?? cfg.maxOutputTokens : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens)
     };
     if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
-    if (req.schema && cfg.structured === "json_schema")
+    if (req.plain) {
+    } else if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
     const headers = { "content-type": "application/json", "user-agent": "micronit-review" };
@@ -8142,6 +8149,7 @@ var Router = class {
     if (res.status === 401 || res.status === 403) throw new ProviderError("auth", `authentication rejected (${res.status})`);
     const text = await res.text();
     if (!res.ok) {
+      if (res.status === 400 && /validate JSON|generate JSON|json_validate_failed|called a tool/i.test(text)) throw new ProviderError("format", `structured output rejected (400): ${redact(text, s.key).slice(0, 120)}`);
       throw new ProviderError(res.status >= 500 ? "transient" : "fatal", `HTTP ${res.status}: ${redact(text, s.key).slice(0, 200)}`);
     }
     let json;
@@ -9184,6 +9192,24 @@ function dedupe(findings) {
   for (const f of sorted) if (!out.some((o) => overlaps(o, f) && (o.category === f.category || o.line === f.line))) out.push(f);
   return out;
 }
+var titleWords = (t) => new Set(t.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []);
+function collapseRepeats(findings) {
+  const out = [];
+  for (const f of [...findings].sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence)) {
+    const words = titleWords(f.title);
+    const twin = f.source === "llm" ? out.find((o) => {
+      if (o.source !== "llm" || o.file !== f.file || o.category !== f.category) return false;
+      const other = titleWords(o.title);
+      const shared = [...words].filter((w) => other.has(w)).length;
+      return shared / Math.max(1, Math.min(words.size, other.size)) >= 0.6;
+    }) : void 0;
+    if (twin) (twin.also ??= []).push(f.line);
+    else out.push({ ...f });
+  }
+  return out.map(({ also, ...f }) => also?.length ? { ...f, body: `${f.body}
+
+The same problem is also at line${also.length > 1 ? "s" : ""} ${[...new Set(also)].sort((a, b) => a - b).join(", ")}.` } : f);
+}
 var TRIAGE_TOKEN_ALLOWANCE = 3e4;
 var TRIAGE_LABELS = {
   security: "security (injection, missing or bypassable authorization, trust in client data)",
@@ -9472,7 +9498,9 @@ ${f.body}`);
   if (generativeDown ?? (pending.length > 0 && router.maxInputTokens === 0 ? "no generative model is available" : void 0)) {
     stats.incomplete ??= `${generativeDown ?? "no generative model is available"}; ${stats.decisionOnly} finding(s) were checked by the decision model alone and ${stats.unverified} candidate(s) could not be checked`;
   }
-  const findings = dedupe([...stat.direct, ...confirmed]).filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity)).sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
+  const findings = collapseRepeats(
+    dedupe([...stat.direct, ...confirmed]).filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity))
+  ).sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
   return { findings, rejected, stats };
 }
 

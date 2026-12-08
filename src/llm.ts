@@ -14,6 +14,8 @@ export interface ChatRequest {
   maxOutputTokens?: number;
   /** Set by the router after it has retried a cut-off reply once. */
   retriedTruncation?: boolean;
+  /** Set on the retry after a provider rejected its own structured output. */
+  plain?: boolean;
 }
 
 export interface ChatResponse {
@@ -249,6 +251,13 @@ export class Router {
         this.log(`provider ${s.cfg.name} failed after ${((this.now() - sentAt) / 1000).toFixed(1)}s: ${err.message.split("\n")[0]!.slice(0, 160)}`);
         // The request was sent, so count its prompt against the budget even though it failed.
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        if (err.kind === "format" && !req.plain) {
+          // The provider's own JSON mode refused the reply. Ask again without it:
+          // the prompt already asks for JSON and the caller validates it.
+          s.failures = 0;
+          req = { ...req, plain: true };
+          continue;
+        }
         if (err.kind === "truncated" && !req.retriedTruncation) {
           // A reasoning model spent its whole allowance thinking. One retry with
           // double the room; this is not a provider fault, so it is not counted as one.
@@ -258,7 +267,7 @@ export class Router {
         }
         if (err.kind === "auth") s.dead = true;
         // A wait longer than a run can last means the quota is gone for today: stop using this provider.
-        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > 300_000) s.dead = true;
+        else if (err.kind === "rate" && (err.retryAfterMs ?? 0) > Math.max(300_000, this.budget.maxWaitSeconds * 1000 - this.waitedMs)) s.dead = true;
         else if (err.kind === "rate") s.blockedUntil = this.now() + Math.min(err.retryAfterMs ?? 20_000, 90_000);
         // A reply that did not arrive in time costs the whole timeout, so when another
         // provider can take over, one timeout is enough to stop using this one.
@@ -290,7 +299,9 @@ export class Router {
       max_tokens: req.retriedTruncation ? (req.maxOutputTokens ?? cfg.maxOutputTokens) : Math.min(req.maxOutputTokens ?? cfg.maxOutputTokens, cfg.maxOutputTokens),
     };
     if (cfg.reasoningEffort) body.reasoning_effort = cfg.reasoningEffort;
-    if (req.schema && cfg.structured === "json_schema")
+    if (req.plain) {
+      // No response_format on this attempt.
+    } else if (req.schema && cfg.structured === "json_schema")
       body.response_format = { type: "json_schema", json_schema: { name: req.schema.name, strict: true, schema: req.schema.schema } };
     else if (req.schema && cfg.structured === "json_object") body.response_format = { type: "json_object" };
 
@@ -324,6 +335,7 @@ export class Router {
     const text = await res.text();
     if (!res.ok) {
       // Error bodies can echo the request; keep a short, key-free excerpt.
+      if (res.status === 400 && /validate JSON|generate JSON|json_validate_failed|called a tool/i.test(text)) throw new ProviderError("format", `structured output rejected (400): ${redact(text, s.key).slice(0, 120)}`);
       throw new ProviderError(res.status >= 500 ? "transient" : "fatal", `HTTP ${res.status}: ${redact(text, s.key).slice(0, 200)}`);
     }
 
@@ -352,10 +364,10 @@ export class Router {
 }
 
 class ProviderError extends Error {
-  readonly kind: "rate" | "auth" | "transient" | "fatal" | "truncated";
+  readonly kind: "rate" | "auth" | "transient" | "fatal" | "truncated" | "format";
   readonly retryAfterMs?: number;
 
-  constructor(kind: "rate" | "auth" | "transient" | "fatal" | "truncated", message: string, retryAfterMs?: number) {
+  constructor(kind: "rate" | "auth" | "transient" | "fatal" | "truncated" | "format", message: string, retryAfterMs?: number) {
     super(message);
     this.kind = kind;
     this.retryAfterMs = retryAfterMs;

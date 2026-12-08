@@ -126,12 +126,14 @@ An unknown key is an error. Thus, a spelling error does not go unseen.
 |---|---|---|---|
 | Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | The free tier permits 20 requests each day for each strong model. Micronit then uses the subsequent model in its list: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. Google can use free-tier data to improve its products. Use a different provider for private code. |
 | Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | The free tier permits 5 requests each minute. |
-| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits few tokens each minute. Micronit sends small parts of the diff. |
+| Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits 8,000 tokens each minute and a limited number of tokens each day for each model. Micronit sends small parts of the diff. When the daily limit of a model is used, Micronit uses `qwen/qwen3.8-27b` and then `openai/gpt-oss-20b`. |
 | OpenRouter | `OPENROUTER_API_KEY` | `recursive/flint-v1.1:free` | The free tier permits 50 requests each day. |
 | Ollama | None. Set `MICRONIT_OLLAMA=1`. | `qwen2.5-coder:7b` | For self-hosted runners and local use. In the benchmark, an 8B model found the defects in small test pull requests but found none in 10 real pull requests. Use a larger model. |
 | Custom | Your selection | Your selection | Any endpoint that is compatible with the OpenAI chat API. Set it in `.micronit.yml`. |
 
-If you set more than one key, Micronit uses the providers in the sequence of the table. If a provider is rate limited or fails, Micronit uses the subsequent provider.
+If you set more than one key, Micronit uses the first model of each provider in the sequence of the table. Then it uses the other models of each provider. If a model is rate limited or fails, Micronit uses the subsequent model.
+
+We recommend two keys: Gemini (for the decision model and the lite models) and Groq (for a second strong model).
 
 Free-tier limits and model names change frequently. You can change each preset value in `.micronit.yml`. You can also set `MICRONIT_<PROVIDER>_MODEL` in the `env` of the job.
 

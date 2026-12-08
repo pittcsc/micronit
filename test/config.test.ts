@@ -60,9 +60,9 @@ test("providers resolve from whichever keys are present, in preference order", (
   assert.deepEqual(resolveProviders(cfg, {}), []);
   const both = resolveProviders(cfg, { GROQ_API_KEY: "g", GEMINI_API_KEY: "k" });
   // Gemini expands into its model chain, each entry separately rate limited; other providers follow.
-  assert.deepEqual(both.map((p) => p.name), ["gemini", "gemini:gemini-3.8-flash", "gemini:gemini-3.6-flash", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "groq"]);
-  assert.deepEqual([both[0]!.model, both[1]!.model, both[1]!.apiKeyEnv], ["gemini-4-hydrogen", "gemini-3.8-flash", "GEMINI_API_KEY"]);
-  assert.deepEqual([both[0]!.timeoutSeconds, both[1]!.timeoutSeconds], [60, 30]);
+  assert.deepEqual(both.map((p) => p.name), ["gemini", "groq", "gemini:gemini-3.8-flash", "gemini:gemini-3.6-flash", "gemini:gemini-3.5-flash-lite", "gemini:gemini-3.1-flash-lite", "groq:qwen/qwen3.8-27b", "groq:openai/gpt-oss-20b"]);
+  assert.deepEqual([both[0]!.model, both[2]!.model, both[2]!.apiKeyEnv], ["gemini-4-hydrogen", "gemini-3.8-flash", "GEMINI_API_KEY"]);
+  assert.deepEqual([both[0]!.timeoutSeconds, both[2]!.timeoutSeconds], [60, 30]);
   assert.deepEqual(resolveProviders(cfg, { GEMINI_API_KEY: "k", MICRONIT_GEMINI_MODEL: "gemini-3.5-flash" }).map((p) => p.model), ["gemini-3.5-flash"]);
   assert.deepEqual(resolveProviders(cfg, { MICRONIT_OLLAMA: "1" }).map((p) => p.name), ["ollama"]);
   assert.equal(resolveProviders(cfg, { GROQ_API_KEY: "g", MICRONIT_GROQ_MODEL: "other" })[0]!.model, "other");

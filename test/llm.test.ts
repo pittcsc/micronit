@@ -228,3 +228,16 @@ test("one timeout retires a provider when another can take over, but not when it
   await assert.rejects(solo.chat(req), NoProviderAvailable);
   assert.equal(p1, 5);
 });
+
+test("a provider that rejects its own JSON mode gets one retry without it and is not retired", async () => {
+  const bodies: Record<string, unknown>[] = [];
+  const f = (async (_u: string | URL | Request, init?: RequestInit) => {
+    bodies.push(JSON.parse(String(init?.body)));
+    if (bodies.length === 1) return new Response(JSON.stringify({ error: { message: "Failed to validate JSON. Please adjust your prompt." } }), { status: 400 });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "{}" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  }) as typeof fetch;
+  const r = new Router([provider()], budget, env, { fetch: f, ...clock() });
+  assert.equal((await r.chat({ ...req, schema: { name: "x", schema: { type: "object" } } })).text, "{}");
+  assert.deepEqual(bodies.map((b) => "response_format" in b), [true, false]);
+  assert.equal((await r.chat(req)).provider, "p1");
+});

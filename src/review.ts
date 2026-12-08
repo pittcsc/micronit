@@ -190,6 +190,29 @@ export function dedupe(findings: Finding[]): Finding[] {
   return out;
 }
 
+const titleWords = (t: string): Set<string> => new Set(t.toLowerCase().match(/[a-z0-9_]{3,}/g) ?? []);
+
+/**
+ * One comment for one problem. When the same mistake is made at several places
+ * in a file (measured: six comments for one unawaited-forEach pattern), the
+ * best finding stays and names the other lines.
+ */
+export function collapseRepeats(findings: Finding[]): Finding[] {
+  const out: (Finding & { also?: number[] })[] = [];
+  for (const f of [...findings].sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence)) {
+    const words = titleWords(f.title);
+    const twin = f.source === "llm" ? out.find((o) => {
+      if (o.source !== "llm" || o.file !== f.file || o.category !== f.category) return false;
+      const other = titleWords(o.title);
+      const shared = [...words].filter((w) => other.has(w)).length;
+      return shared / Math.max(1, Math.min(words.size, other.size)) >= 0.6;
+    }) : undefined;
+    if (twin) (twin.also ??= []).push(f.line);
+    else out.push({ ...f });
+  }
+  return out.map(({ also, ...f }) => (also?.length ? { ...f, body: `${f.body}\n\nThe same problem is also at line${also.length > 1 ? "s" : ""} ${[...new Set(also)].sort((a, b) => a - b).join(", ")}.` } : f));
+}
+
 interface Verdict {
   verdict: "confirmed" | "rejected" | "uncertain";
   confidence: number;
@@ -522,9 +545,9 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     stats.incomplete ??= `${generativeDown ?? "no generative model is available"}; ${stats.decisionOnly} finding(s) were checked by the decision model alone and ${stats.unverified} candidate(s) could not be checked`;
   }
 
-  const findings = dedupe([...stat.direct, ...confirmed])
-    .filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity))
-    .sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
+  const findings = collapseRepeats(
+    dedupe([...stat.direct, ...confirmed]).filter((f) => cfg.categories.includes(f.category) && sevRank(f.severity) <= sevRank(cfg.minSeverity)),
+  ).sort((a, b) => sevRank(a.severity) - sevRank(b.severity) || b.confidence - a.confidence || a.file.localeCompare(b.file) || a.line - b.line);
 
   return { findings, rejected, stats };
 }

@@ -71,6 +71,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     name: "groq",
     baseUrl: "https://api.groq.com/openai/v1",
     model: "openai/gpt-oss-120b",
+    // Measured 2026-12: each model has its own limit of tokens per day.
+    fallbackModels: ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7_500,
@@ -406,9 +408,9 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
     }
   }
   // Each fallback model becomes its own entry with its own rate-limit state.
-  const out: ProviderConfig[] = [];
+  // The first model of each provider is its strongest, so all of those come first.
+  const out: ProviderConfig[] = chosen.map((p) => ({ ...p, fallbackModels: undefined }));
   for (const p of chosen) {
-    out.push({ ...p, fallbackModels: undefined });
     for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: undefined, timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS) });
   }
   return out;

@@ -280,3 +280,12 @@ test("the classifier estimate reaches the detector, and a sure classifier earns 
     assert.deepEqual([res.findings.length, res.stats.triageRetries], top > 0.9 ? [1, 1] : [0, 0]);
   }
 });
+
+test("the same mistake at several places in a file becomes one comment that names the other lines", async () => {
+  const { collapseRepeats } = await import("../src/review.ts");
+  const f = (line: number, title: string, file = "a.ts", category = "logic"): Finding => ({ file, startLine: line, line, severity: "high", category: category as Finding["category"], title, body: "b", confidence: 0.9, source: "llm" });
+  const out = collapseRepeats([f(10, "Async callback in forEach is not awaited"), f(40, "Async forEach callback is not awaited"), f(70, "Async callback in forEach is not awaited"), f(90, "Off-by-one in page slice"), f(10, "Async callback in forEach is not awaited", "b.ts")]);
+  assert.deepEqual(out.map((x) => [x.file, x.line]), [["a.ts", 10], ["a.ts", 90], ["b.ts", 10]]);
+  assert.match(out[0]!.body, /also at lines 40, 70\./);
+  assert.equal(out[1]!.body, "b");
+});
