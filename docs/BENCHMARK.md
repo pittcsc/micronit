@@ -150,7 +150,17 @@ Independent check of the labels (`bench/decision-validate.ts`):
 
 Compare runs with `node --experimental-strip-types bench/compare.ts <baseline> <label> ...`. It uses only the pull requests that all runs have, and gives 95% intervals from a paired bootstrap of pull requests.
 
-Not done yet: selection of a threshold, the held-out measurement, and the generative comparison (recall mode, two passes) on the development pull requests.
+### Configuration frozen before the held-out measurement (2026-12-08)
+
+These choices come from the development split only. They were written here before the first held-out run.
+
+- Score of a part: the highest probability of the four general questions. The specific hypotheses are not used, because they gave no measured advantage and cost more questions.
+- Use: the score sets the order in which a strong model reads the parts. It does not remove parts: `decision.skip_below` stays 0 by default.
+- Primary comparison: recall of located defects at a 30% token budget, decision ranking against random selection and against the static risk-pattern count. Budgets of 10%, 20% and 50% are secondary.
+- Thresholds to report for the skip experiment: 0.15 and 0.2.
+- The held-out split is measured one time with these choices. No choice changes after that because of its result.
+
+Not done yet: the held-out measurement, and the generative comparison (recall mode, two passes) on the development pull requests.
 
 ## What the results changed
 
