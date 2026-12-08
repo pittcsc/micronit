@@ -379,6 +379,12 @@ export function parseConfig(text: string | undefined): Config {
  * when OLLAMA_HOST or MICRONIT_OLLAMA is set, since a keyless preset is otherwise
  * indistinguishable from "configured".
  */
+/**
+ * A fallback model gets less time to answer. Measured: overloaded free models
+ * did not answer in 60 seconds, and models that worked answered in less than 10.
+ */
+const FALLBACK_TIMEOUT_SECONDS = 30;
+
 export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderConfig[] {
   let chosen: ProviderConfig[];
   if (cfg.providers.length > 0) chosen = cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
@@ -403,7 +409,7 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
   const out: ProviderConfig[] = [];
   for (const p of chosen) {
     out.push({ ...p, fallbackModels: undefined });
-    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: undefined });
+    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: undefined, timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS) });
   }
   return out;
 }

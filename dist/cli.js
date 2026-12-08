@@ -7652,6 +7652,7 @@ function parseConfig(text) {
   cfg.context.maxTokens = num(ctx, "max_tokens", "context", cfg.context.maxTokens, 0, 5e5);
   return cfg;
 }
+var FALLBACK_TIMEOUT_SECONDS = 30;
 function resolveProviders(cfg, env) {
   let chosen;
   if (cfg.providers.length > 0) chosen = cfg.providers.filter((p) => !p.apiKeyEnv || env[p.apiKeyEnv]);
@@ -7674,7 +7675,7 @@ function resolveProviders(cfg, env) {
   const out = [];
   for (const p of chosen) {
     out.push({ ...p, fallbackModels: void 0 });
-    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: void 0 });
+    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: void 0, timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS) });
   }
   return out;
 }
