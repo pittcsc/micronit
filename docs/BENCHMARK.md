@@ -68,6 +68,8 @@ Model: `gemini-3.5-flash-lite` for detection and verification, `gemini-decision-
 | 1. One detection request for each PR | 18 | 10 | 0.90 | 0.04 | 0.08 | 14 s | 26,658 | 1.9 |
 | 2. Requests of 12,000 tokens, detection prompt changed | 49 | 31 | 0.58 | 0.10 | 0.17 | 13 s | 31,547 | 4.6 |
 
+A third run used `qwen3:8b` on a laptop for detection and verification, on the first 10 pull requests. The decision model was the gate and the judge. The result: 2 candidates, 1 finding, 0 known defects found. The median time was 473 seconds, and 3 of the 10 runs did not finish. A model of this size is not sufficient for real pull requests.
+
 For reference, the F1 values that the benchmark data gives for other tools are: Qodo 0.64, Cubic 0.62, Augment 0.62, Greptile 0.52, Cursor Bugbot 0.51, GitHub Copilot 0.50, Claude Code 0.49, CodeRabbit 0.44. These tools use paid frontier models.
 
 **Conclusion.** With the lite model, Micronit posts few comments and most of them are correct. It finds a small part of the defects in large real pull requests. It does not find as many defects as the paid tools.
