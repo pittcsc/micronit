@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { approvalDecision } from "./approve.ts";
 import { ConfigError, makeIgnore, parseConfig, resolveDecision, resolveProviders, type Config } from "./config.ts";
 import { parseDiff } from "./diff.ts";
 import { Repo } from "./git.ts";
@@ -120,7 +121,8 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
     if (cfg.skipAuthors.includes(pr.author)) return none(`author ${pr.author} is in skip_authors`);
 
     const ignored = makeIgnore(cfg.ignore);
-    const files = parseDiff(await repo.diff(mergeBase, pr.headSha)).filter((f) => !ignored(f.path));
+    const allFiles = parseDiff(await repo.diff(mergeBase, pr.headSha));
+    const files = allFiles.filter((f) => !ignored(f.path));
     const byPath = new Map(files.map((f) => [f.path, f]));
 
     // Incremental: after the first review, only files touched since then are searched again.
@@ -258,6 +260,47 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       ...((prev?.usd ?? 0) + router.costUsd > 0 ? { usd: Math.round(((prev?.usd ?? 0) + router.costUsd) * 1e6) / 1e6 } : {}),
       ...(partial ? { partial, ...(since ? { base: since } : {}) } : {}),
     };
+    // The estimate must cover the whole change. A full review gives it alone; an
+    // incremental review adds to the estimate stored by the earlier runs.
+    const runRisk = focus && result.stats.parts === 0 ? 0 : result.stats.maxRisk;
+    const earlierRisk = focus ? prev?.risk : 0;
+    const risk = runRisk === undefined || earlierRisk === undefined ? undefined : Math.max(runRisk, earlierRisk);
+    const keep = partial ? prev?.risk : risk;
+    if (keep !== undefined) state.risk = Math.round(keep * 1000) / 1000;
+
+    let approval: { approved: boolean; reason: string } | undefined;
+    if (cfg.approve.mode === "safe" && !readOnly) {
+      const d = approvalDecision({
+        cfg: cfg.approve,
+        allFiles,
+        ignored,
+        findings: fresh.length,
+        candidates: result.stats.candidates,
+        openThreads: threads.filter((t) => !t.isResolved).length,
+        incomplete: result.stats.incomplete,
+        filesSkipped: result.stats.filesSkipped.length,
+        unverified: result.stats.unverified,
+        triageSkipped: result.stats.triageSkipped,
+        risk,
+        draft: pr.draft,
+      });
+      approval = { approved: false, reason: d.reason };
+      try {
+        const mine = await gh.approvalsBy(pr.number, self);
+        if (d.approve) {
+          if (!mine.some((r) => r.commitId === pr.headSha)) await gh.approve(pr.number, pr.headSha, `Micronit approves \`${pr.headSha.slice(0, 7)}\`: ${d.reason}. This is an automatic check, not a human review.`);
+          approval.approved = true;
+        } else {
+          // An approval of an earlier commit must not stay when this commit does not qualify.
+          for (const r of mine) await gh.dismissReview(pr.number, r.id, `Micronit does not approve ${pr.headSha.slice(0, 7)}: ${d.reason}.`);
+        }
+      } catch (e) {
+        if (!(e instanceof GitHubError)) throw e;
+        approval = { approved: false, reason: d.approve ? "GitHub refused the approval. Check that the workflow has `pull-requests: write` and that the repository lets GitHub Actions approve pull requests" : d.reason };
+        log(`approval step failed: ${e.message.slice(0, 160)}`);
+      }
+      log(`approval: ${approval.approved ? "approved" : "no"} (${approval.reason})`);
+    }
     const body = formatSummary({
       state,
       posted,
@@ -273,6 +316,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       providers: [...router.perProvider.keys()],
       incremental: !!prev,
       overview,
+      approval,
     });
     if (!readOnly) {
       try {

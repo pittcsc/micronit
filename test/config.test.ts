@@ -111,3 +111,11 @@ test("detect_mode defaults to balanced and accepts recall", () => {
   assert.equal(parseConfig("review: { max_comments: 3 }").detectMode, "balanced");
   assert.equal(parseConfig("review: { detect_mode: recall }").detectMode, "recall");
 });
+
+test("approve is off by default; its keys are validated", () => {
+  assert.equal(parseConfig(undefined).approve.mode, "off");
+  const c = parseConfig("approve:\n  mode: safe\n  max_changed_lines: 80\n  max_risk: 0.1\n  never: ['migrations/**']\n  allow_unreviewed: ['**/*.png']\n");
+  assert.deepEqual(c.approve, { mode: "safe", maxChangedLines: 80, maxRisk: 0.1, never: ["migrations/**"], allowUnreviewed: ["**/*.png"] });
+  assert.throws(() => parseConfig("approve:\n  mode: always\n"), ConfigError);
+  assert.throws(() => parseConfig("approve:\n  auto: true\n"), ConfigError);
+});

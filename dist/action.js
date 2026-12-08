@@ -35,9 +35,9 @@ var __toESM = (mod, isNodeMode, target) => (target = mod != null ? __create(__ge
   mod
 ));
 
-// node_modules/yaml/dist/nodes/identity.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/identity.js
 var require_identity = __commonJS({
-  "node_modules/yaml/dist/nodes/identity.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/identity.js"(exports) {
     "use strict";
     var ALIAS = /* @__PURE__ */ Symbol.for("yaml.alias");
     var DOC = /* @__PURE__ */ Symbol.for("yaml.document");
@@ -92,9 +92,9 @@ var require_identity = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/visit.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/visit.js
 var require_visit = __commonJS({
-  "node_modules/yaml/dist/visit.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/visit.js"(exports) {
     "use strict";
     var identity = require_identity();
     var BREAK = /* @__PURE__ */ Symbol("break visit");
@@ -250,9 +250,9 @@ var require_visit = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/doc/directives.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/directives.js
 var require_directives = __commonJS({
-  "node_modules/yaml/dist/doc/directives.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/directives.js"(exports) {
     "use strict";
     var identity = require_identity();
     var visit = require_visit();
@@ -421,9 +421,9 @@ var require_directives = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/doc/anchors.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/anchors.js
 var require_anchors = __commonJS({
-  "node_modules/yaml/dist/doc/anchors.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/anchors.js"(exports) {
     "use strict";
     var identity = require_identity();
     var visit = require_visit();
@@ -491,9 +491,9 @@ var require_anchors = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/doc/applyReviver.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/applyReviver.js
 var require_applyReviver = __commonJS({
-  "node_modules/yaml/dist/doc/applyReviver.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/applyReviver.js"(exports) {
     "use strict";
     function applyReviver(reviver, obj2, key, val) {
       if (val && typeof val === "object") {
@@ -541,9 +541,9 @@ var require_applyReviver = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/toJS.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/toJS.js
 var require_toJS = __commonJS({
-  "node_modules/yaml/dist/nodes/toJS.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/toJS.js"(exports) {
     "use strict";
     var identity = require_identity();
     function toJS(value, arg, ctx) {
@@ -571,9 +571,9 @@ var require_toJS = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/Node.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Node.js
 var require_Node = __commonJS({
-  "node_modules/yaml/dist/nodes/Node.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Node.js"(exports) {
     "use strict";
     var applyReviver = require_applyReviver();
     var identity = require_identity();
@@ -612,9 +612,9 @@ var require_Node = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/Alias.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Alias.js
 var require_Alias = __commonJS({
-  "node_modules/yaml/dist/nodes/Alias.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Alias.js"(exports) {
     "use strict";
     var anchors = require_anchors();
     var visit = require_visit();
@@ -730,9 +730,9 @@ var require_Alias = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/Scalar.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Scalar.js
 var require_Scalar = __commonJS({
-  "node_modules/yaml/dist/nodes/Scalar.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Scalar.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Node = require_Node();
@@ -760,9 +760,9 @@ var require_Scalar = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/doc/createNode.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/createNode.js
 var require_createNode = __commonJS({
-  "node_modules/yaml/dist/doc/createNode.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/createNode.js"(exports) {
     "use strict";
     var Alias = require_Alias();
     var identity = require_identity();
@@ -835,9 +835,9 @@ var require_createNode = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/Collection.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Collection.js
 var require_Collection = __commonJS({
-  "node_modules/yaml/dist/nodes/Collection.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Collection.js"(exports) {
     "use strict";
     var createNode = require_createNode();
     var identity = require_identity();
@@ -978,9 +978,9 @@ var require_Collection = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyComment.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyComment.js
 var require_stringifyComment = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyComment.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyComment.js"(exports) {
     "use strict";
     var stringifyComment = (str) => str.replace(/^(?!$)(?: $)?/gm, "#");
     function indentComment(comment, indent) {
@@ -995,9 +995,9 @@ var require_stringifyComment = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/stringify/foldFlowLines.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/foldFlowLines.js
 var require_foldFlowLines = __commonJS({
-  "node_modules/yaml/dist/stringify/foldFlowLines.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/foldFlowLines.js"(exports) {
     "use strict";
     var FOLD_FLOW = "flow";
     var FOLD_BLOCK = "block";
@@ -1131,9 +1131,9 @@ ${indent}${text.slice(fold + 1, end2)}`;
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyString.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyString.js
 var require_stringifyString = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyString.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyString.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var foldFlowLines = require_foldFlowLines();
@@ -1414,9 +1414,9 @@ ${indent}`);
   }
 });
 
-// node_modules/yaml/dist/stringify/stringify.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringify.js
 var require_stringify = __commonJS({
-  "node_modules/yaml/dist/stringify/stringify.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringify.js"(exports) {
     "use strict";
     var anchors = require_anchors();
     var identity = require_identity();
@@ -1538,9 +1538,9 @@ ${ctx.indent}${str}`;
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyPair.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyPair.js
 var require_stringifyPair = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyPair.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyPair.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Scalar = require_Scalar();
@@ -1671,9 +1671,9 @@ ${ctx.indent}`;
   }
 });
 
-// node_modules/yaml/dist/log.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/log.js
 var require_log = __commonJS({
-  "node_modules/yaml/dist/log.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/log.js"(exports) {
     "use strict";
     var node_process = __require("process");
     function debug(logLevel, ...messages) {
@@ -1693,9 +1693,9 @@ var require_log = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/merge.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/merge.js
 var require_merge = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/merge.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/merge.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Scalar = require_Scalar();
@@ -1753,9 +1753,9 @@ var require_merge = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/addPairToJSMap.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/addPairToJSMap.js
 var require_addPairToJSMap = __commonJS({
-  "node_modules/yaml/dist/nodes/addPairToJSMap.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/addPairToJSMap.js"(exports) {
     "use strict";
     var log = require_log();
     var merge = require_merge();
@@ -1817,9 +1817,9 @@ var require_addPairToJSMap = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/Pair.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Pair.js
 var require_Pair = __commonJS({
-  "node_modules/yaml/dist/nodes/Pair.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/Pair.js"(exports) {
     "use strict";
     var createNode = require_createNode();
     var stringifyPair = require_stringifyPair();
@@ -1857,9 +1857,9 @@ var require_Pair = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyCollection.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyCollection.js
 var require_stringifyCollection = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyCollection.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyCollection.js"(exports) {
     "use strict";
     var identity = require_identity();
     var stringify = require_stringify();
@@ -2008,9 +2008,9 @@ ${indent}${end}`;
   }
 });
 
-// node_modules/yaml/dist/nodes/YAMLMap.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/YAMLMap.js
 var require_YAMLMap = __commonJS({
-  "node_modules/yaml/dist/nodes/YAMLMap.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/YAMLMap.js"(exports) {
     "use strict";
     var stringifyCollection = require_stringifyCollection();
     var addPairToJSMap = require_addPairToJSMap();
@@ -2152,9 +2152,9 @@ var require_YAMLMap = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/common/map.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/map.js
 var require_map = __commonJS({
-  "node_modules/yaml/dist/schema/common/map.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/map.js"(exports) {
     "use strict";
     var identity = require_identity();
     var YAMLMap = require_YAMLMap();
@@ -2174,9 +2174,9 @@ var require_map = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/nodes/YAMLSeq.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/YAMLSeq.js
 var require_YAMLSeq = __commonJS({
-  "node_modules/yaml/dist/nodes/YAMLSeq.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/nodes/YAMLSeq.js"(exports) {
     "use strict";
     var createNode = require_createNode();
     var stringifyCollection = require_stringifyCollection();
@@ -2290,9 +2290,9 @@ var require_YAMLSeq = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/common/seq.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/seq.js
 var require_seq = __commonJS({
-  "node_modules/yaml/dist/schema/common/seq.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/seq.js"(exports) {
     "use strict";
     var identity = require_identity();
     var YAMLSeq = require_YAMLSeq();
@@ -2312,9 +2312,9 @@ var require_seq = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/common/string.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/string.js
 var require_string = __commonJS({
-  "node_modules/yaml/dist/schema/common/string.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/string.js"(exports) {
     "use strict";
     var stringifyString = require_stringifyString();
     var string = {
@@ -2331,9 +2331,9 @@ var require_string = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/common/null.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/null.js
 var require_null = __commonJS({
-  "node_modules/yaml/dist/schema/common/null.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/common/null.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var nullTag = {
@@ -2349,9 +2349,9 @@ var require_null = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/core/bool.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/bool.js
 var require_bool = __commonJS({
-  "node_modules/yaml/dist/schema/core/bool.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/bool.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var boolTag = {
@@ -2373,9 +2373,9 @@ var require_bool = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyNumber.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyNumber.js
 var require_stringifyNumber = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyNumber.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyNumber.js"(exports) {
     "use strict";
     function stringifyNumber({ format, minFractionDigits, tag, value }) {
       if (typeof value === "bigint")
@@ -2400,9 +2400,9 @@ var require_stringifyNumber = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/core/float.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/float.js
 var require_float = __commonJS({
-  "node_modules/yaml/dist/schema/core/float.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/float.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var stringifyNumber = require_stringifyNumber();
@@ -2446,9 +2446,9 @@ var require_float = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/core/int.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/int.js
 var require_int = __commonJS({
-  "node_modules/yaml/dist/schema/core/int.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/int.js"(exports) {
     "use strict";
     var stringifyNumber = require_stringifyNumber();
     var intIdentify = (value) => typeof value === "bigint" || Number.isInteger(value);
@@ -2491,9 +2491,9 @@ var require_int = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/core/schema.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/schema.js
 var require_schema = __commonJS({
-  "node_modules/yaml/dist/schema/core/schema.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/core/schema.js"(exports) {
     "use strict";
     var map = require_map();
     var _null = require_null();
@@ -2519,9 +2519,9 @@ var require_schema = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/json/schema.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/json/schema.js
 var require_schema2 = __commonJS({
-  "node_modules/yaml/dist/schema/json/schema.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/json/schema.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var map = require_map();
@@ -2586,9 +2586,9 @@ var require_schema2 = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/binary.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/binary.js
 var require_binary = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/binary.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/binary.js"(exports) {
     "use strict";
     var node_buffer = __require("buffer");
     var Scalar = require_Scalar();
@@ -2652,9 +2652,9 @@ var require_binary = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/pairs.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/pairs.js
 var require_pairs = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/pairs.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/pairs.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Pair = require_Pair();
@@ -2730,9 +2730,9 @@ ${cn.comment}` : item.comment;
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/omap.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/omap.js
 var require_omap = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/omap.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/omap.js"(exports) {
     "use strict";
     var identity = require_identity();
     var toJS = require_toJS();
@@ -2808,9 +2808,9 @@ var require_omap = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/bool.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/bool.js
 var require_bool2 = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/bool.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/bool.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     function boolStringify({ value, source }, ctx) {
@@ -2840,9 +2840,9 @@ var require_bool2 = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/float.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/float.js
 var require_float2 = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/float.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/float.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var stringifyNumber = require_stringifyNumber();
@@ -2889,9 +2889,9 @@ var require_float2 = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/int.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/int.js
 var require_int2 = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/int.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/int.js"(exports) {
     "use strict";
     var stringifyNumber = require_stringifyNumber();
     var intIdentify = (value) => typeof value === "bigint" || Number.isInteger(value);
@@ -2968,9 +2968,9 @@ var require_int2 = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/set.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/set.js
 var require_set = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/set.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/set.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Pair = require_Pair();
@@ -3057,9 +3057,9 @@ var require_set = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/timestamp.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/timestamp.js
 var require_timestamp = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/timestamp.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/timestamp.js"(exports) {
     "use strict";
     var stringifyNumber = require_stringifyNumber();
     function parseSexagesimal(str, asBigInt) {
@@ -3145,9 +3145,9 @@ var require_timestamp = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/yaml-1.1/schema.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/schema.js
 var require_schema3 = __commonJS({
-  "node_modules/yaml/dist/schema/yaml-1.1/schema.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/yaml-1.1/schema.js"(exports) {
     "use strict";
     var map = require_map();
     var _null = require_null();
@@ -3189,9 +3189,9 @@ var require_schema3 = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/tags.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/tags.js
 var require_tags = __commonJS({
-  "node_modules/yaml/dist/schema/tags.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/tags.js"(exports) {
     "use strict";
     var map = require_map();
     var _null = require_null();
@@ -3283,9 +3283,9 @@ var require_tags = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/schema/Schema.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/Schema.js
 var require_Schema = __commonJS({
-  "node_modules/yaml/dist/schema/Schema.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/schema/Schema.js"(exports) {
     "use strict";
     var identity = require_identity();
     var map = require_map();
@@ -3315,9 +3315,9 @@ var require_Schema = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/stringify/stringifyDocument.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyDocument.js
 var require_stringifyDocument = __commonJS({
-  "node_modules/yaml/dist/stringify/stringifyDocument.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/stringify/stringifyDocument.js"(exports) {
     "use strict";
     var identity = require_identity();
     var stringify = require_stringify();
@@ -3395,9 +3395,9 @@ var require_stringifyDocument = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/doc/Document.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/Document.js
 var require_Document = __commonJS({
-  "node_modules/yaml/dist/doc/Document.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/doc/Document.js"(exports) {
     "use strict";
     var Alias = require_Alias();
     var Collection = require_Collection();
@@ -3704,9 +3704,9 @@ var require_Document = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/errors.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/errors.js
 var require_errors = __commonJS({
-  "node_modules/yaml/dist/errors.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/errors.js"(exports) {
     "use strict";
     var YAMLError = class extends Error {
       constructor(name, pos, code, message) {
@@ -3769,9 +3769,9 @@ ${pointer}
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-props.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-props.js
 var require_resolve_props = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-props.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-props.js"(exports) {
     "use strict";
     function resolveProps(tokens, { flow, indicator, next, offset, onError, parentIndent, startOnNewline }) {
       let spaceBefore = false;
@@ -3903,9 +3903,9 @@ var require_resolve_props = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/util-contains-newline.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-contains-newline.js
 var require_util_contains_newline = __commonJS({
-  "node_modules/yaml/dist/compose/util-contains-newline.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-contains-newline.js"(exports) {
     "use strict";
     function containsNewline(key) {
       if (!key)
@@ -3945,9 +3945,9 @@ var require_util_contains_newline = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/util-flow-indent-check.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-flow-indent-check.js
 var require_util_flow_indent_check = __commonJS({
-  "node_modules/yaml/dist/compose/util-flow-indent-check.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-flow-indent-check.js"(exports) {
     "use strict";
     var utilContainsNewline = require_util_contains_newline();
     function flowIndentCheck(indent, fc, onError) {
@@ -3963,9 +3963,9 @@ var require_util_flow_indent_check = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/util-map-includes.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-map-includes.js
 var require_util_map_includes = __commonJS({
-  "node_modules/yaml/dist/compose/util-map-includes.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-map-includes.js"(exports) {
     "use strict";
     var identity = require_identity();
     function mapIncludes(ctx, items, search) {
@@ -3979,9 +3979,9 @@ var require_util_map_includes = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-block-map.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-map.js
 var require_resolve_block_map = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-block-map.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-map.js"(exports) {
     "use strict";
     var Pair = require_Pair();
     var YAMLMap = require_YAMLMap();
@@ -4087,9 +4087,9 @@ var require_resolve_block_map = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-block-seq.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-seq.js
 var require_resolve_block_seq = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-block-seq.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-seq.js"(exports) {
     "use strict";
     var YAMLSeq = require_YAMLSeq();
     var resolveProps = require_resolve_props();
@@ -4138,9 +4138,9 @@ var require_resolve_block_seq = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-end.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-end.js
 var require_resolve_end = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-end.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-end.js"(exports) {
     "use strict";
     function resolveEnd(end, offset, reqSpace, onError) {
       let comment = "";
@@ -4181,9 +4181,9 @@ var require_resolve_end = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-flow-collection.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-flow-collection.js
 var require_resolve_flow_collection = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-flow-collection.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-flow-collection.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Pair = require_Pair();
@@ -4375,9 +4375,9 @@ var require_resolve_flow_collection = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/compose-collection.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-collection.js
 var require_compose_collection = __commonJS({
-  "node_modules/yaml/dist/compose/compose-collection.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-collection.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Scalar = require_Scalar();
@@ -4440,9 +4440,9 @@ var require_compose_collection = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-block-scalar.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-scalar.js
 var require_resolve_block_scalar = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-block-scalar.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-block-scalar.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     function resolveBlockScalar(ctx, scalar, onError) {
@@ -4623,9 +4623,9 @@ var require_resolve_block_scalar = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/resolve-flow-scalar.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-flow-scalar.js
 var require_resolve_flow_scalar = __commonJS({
-  "node_modules/yaml/dist/compose/resolve-flow-scalar.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/resolve-flow-scalar.js"(exports) {
     "use strict";
     var Scalar = require_Scalar();
     var resolveEnd = require_resolve_end();
@@ -4844,9 +4844,9 @@ var require_resolve_flow_scalar = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/compose-scalar.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-scalar.js
 var require_compose_scalar = __commonJS({
-  "node_modules/yaml/dist/compose/compose-scalar.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-scalar.js"(exports) {
     "use strict";
     var identity = require_identity();
     var Scalar = require_Scalar();
@@ -4925,9 +4925,9 @@ var require_compose_scalar = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/util-empty-scalar-position.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-empty-scalar-position.js
 var require_util_empty_scalar_position = __commonJS({
-  "node_modules/yaml/dist/compose/util-empty-scalar-position.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/util-empty-scalar-position.js"(exports) {
     "use strict";
     function emptyScalarPosition(offset, before, pos) {
       if (before) {
@@ -4955,9 +4955,9 @@ var require_util_empty_scalar_position = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/compose-node.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-node.js
 var require_compose_node = __commonJS({
-  "node_modules/yaml/dist/compose/compose-node.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-node.js"(exports) {
     "use strict";
     var Alias = require_Alias();
     var identity = require_identity();
@@ -5061,9 +5061,9 @@ var require_compose_node = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/compose-doc.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-doc.js
 var require_compose_doc = __commonJS({
-  "node_modules/yaml/dist/compose/compose-doc.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/compose-doc.js"(exports) {
     "use strict";
     var Document = require_Document();
     var composeNode = require_compose_node();
@@ -5104,9 +5104,9 @@ var require_compose_doc = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/compose/composer.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/composer.js
 var require_composer = __commonJS({
-  "node_modules/yaml/dist/compose/composer.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/compose/composer.js"(exports) {
     "use strict";
     var node_process = __require("process");
     var directives = require_directives();
@@ -5312,9 +5312,9 @@ ${end.comment}` : end.comment;
   }
 });
 
-// node_modules/yaml/dist/parse/cst-scalar.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-scalar.js
 var require_cst_scalar = __commonJS({
-  "node_modules/yaml/dist/parse/cst-scalar.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-scalar.js"(exports) {
     "use strict";
     var resolveBlockScalar = require_resolve_block_scalar();
     var resolveFlowScalar = require_resolve_flow_scalar();
@@ -5497,9 +5497,9 @@ var require_cst_scalar = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/cst-stringify.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-stringify.js
 var require_cst_stringify = __commonJS({
-  "node_modules/yaml/dist/parse/cst-stringify.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-stringify.js"(exports) {
     "use strict";
     var stringify = (cst) => "type" in cst ? stringifyToken(cst) : stringifyItem(cst);
     function stringifyToken(token) {
@@ -5558,9 +5558,9 @@ var require_cst_stringify = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/cst-visit.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-visit.js
 var require_cst_visit = __commonJS({
-  "node_modules/yaml/dist/parse/cst-visit.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst-visit.js"(exports) {
     "use strict";
     var BREAK = /* @__PURE__ */ Symbol("break visit");
     var SKIP = /* @__PURE__ */ Symbol("skip children");
@@ -5620,9 +5620,9 @@ var require_cst_visit = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/cst.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst.js
 var require_cst = __commonJS({
-  "node_modules/yaml/dist/parse/cst.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/cst.js"(exports) {
     "use strict";
     var cstScalar = require_cst_scalar();
     var cstStringify = require_cst_stringify();
@@ -5722,9 +5722,9 @@ var require_cst = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/lexer.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/lexer.js
 var require_lexer = __commonJS({
-  "node_modules/yaml/dist/parse/lexer.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/lexer.js"(exports) {
     "use strict";
     var cst = require_cst();
     function isEmpty(ch) {
@@ -6311,9 +6311,9 @@ var require_lexer = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/line-counter.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/line-counter.js
 var require_line_counter = __commonJS({
-  "node_modules/yaml/dist/parse/line-counter.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/line-counter.js"(exports) {
     "use strict";
     var LineCounter = class {
       constructor() {
@@ -6342,9 +6342,9 @@ var require_line_counter = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/parse/parser.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/parser.js
 var require_parser = __commonJS({
-  "node_modules/yaml/dist/parse/parser.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/parse/parser.js"(exports) {
     "use strict";
     var node_process = __require("process");
     var cst = require_cst();
@@ -7216,9 +7216,9 @@ var require_parser = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/public-api.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/public-api.js
 var require_public_api = __commonJS({
-  "node_modules/yaml/dist/public-api.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/public-api.js"(exports) {
     "use strict";
     var composer = require_composer();
     var Document = require_Document();
@@ -7313,9 +7313,9 @@ var require_public_api = __commonJS({
   }
 });
 
-// node_modules/yaml/dist/index.js
+// ../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/index.js
 var require_dist = __commonJS({
-  "node_modules/yaml/dist/index.js"(exports) {
+  "../../../../../../../Users/shreyashranjan/Startup/micronit/node_modules/yaml/dist/index.js"(exports) {
     "use strict";
     var composer = require_composer();
     var Document = require_Document();
@@ -7489,6 +7489,17 @@ var GitHub = class {
   }
   async createReview(number, commitId, body, comments) {
     await this.request("POST", `${this.base}/pulls/${number}/reviews`, { commit_id: commitId, event: "COMMENT", body, comments });
+  }
+  /** Ids of the approvals that `login` gave and that are still in effect. */
+  async approvalsBy(number, login) {
+    const rows = await this.request("GET", `${this.base}/pulls/${number}/reviews?per_page=100`);
+    return rows.filter((r) => r.user?.login === login && r.state === "APPROVED").map((r) => ({ id: r.id, commitId: r.commit_id }));
+  }
+  async approve(number, commitId, body) {
+    await this.request("POST", `${this.base}/pulls/${number}/reviews`, { commit_id: commitId, event: "APPROVE", body });
+  }
+  async dismissReview(number, reviewId, message) {
+    await this.request("PUT", `${this.base}/pulls/${number}/reviews/${reviewId}/dismissals`, { message });
   }
   async createReviewComment(number, commitId, c) {
     await this.request("POST", `${this.base}/pulls/${number}/comments`, { commit_id: commitId, ...c });
@@ -8229,7 +8240,8 @@ function defaultConfig() {
     decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true, skipBelow: 0 },
     budget: { profile: "free", maxUsdPerReview: 0, maxUsdPerPr: 0 },
     static: { enabled: true, disableRules: [] },
-    context: { enabled: true, maxTokens: 12e3 }
+    context: { enabled: true, maxTokens: 12e3 },
+    approve: { mode: "off", maxChangedLines: 300, maxRisk: 0.2, never: [], allowUnreviewed: [] }
   };
 }
 var ConfigError = class extends Error {
@@ -8330,7 +8342,7 @@ function parseConfig(text) {
     throw new ConfigError(`invalid YAML: ${e.message.split("\n")[0]}`);
   }
   const root = obj(doc, ".micronit.yml");
-  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "budget", "static", "context"], "");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "budget", "static", "context", "approve"], "");
   if (root.instructions !== void 0) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
     cfg.instructions = root.instructions.slice(0, 8e3);
@@ -8359,6 +8371,15 @@ function parseConfig(text) {
   cfg.resolveOutdated = bool(review2, "resolve_outdated", "review", cfg.resolveOutdated);
   cfg.skipDrafts = bool(review2, "skip_drafts", "review", cfg.skipDrafts);
   cfg.skipAuthors = strList(review2, "skip_authors", "review", cfg.skipAuthors);
+  const approve = obj(root.approve, "approve");
+  unknownKeys(approve, ["mode", "max_changed_lines", "max_risk", "never", "allow_unreviewed"], "approve");
+  cfg.approve = {
+    mode: oneOf(approve, "mode", "approve", cfg.approve.mode, ["off", "safe"]),
+    maxChangedLines: Math.round(num(approve, "max_changed_lines", "approve", cfg.approve.maxChangedLines, 1, 5e3)),
+    maxRisk: num(approve, "max_risk", "approve", cfg.approve.maxRisk, 0, 1),
+    never: strList(approve, "never", "approve", cfg.approve.never),
+    allowUnreviewed: strList(approve, "allow_unreviewed", "approve", cfg.approve.allowUnreviewed)
+  };
   if (root.providers !== void 0) {
     if (!Array.isArray(root.providers)) throw new ConfigError("providers must be a list");
     cfg.providers = root.providers.map(parseProvider);
@@ -8468,6 +8489,30 @@ function globToRegExp(glob) {
 function makeIgnore(globs) {
   const res = globs.map(globToRegExp);
   return (path) => res.some((r) => r.test(path));
+}
+
+// src/approve.ts
+var NEVER_APPROVE = [".github/**", ".micronit.yml", ".micronit.yaml"];
+function approvalDecision(i) {
+  const no = (reason) => ({ approve: false, reason });
+  if (i.draft) return no("the pull request is a draft");
+  if (i.incomplete) return no("the review is partial");
+  if (i.findings > 0) return no("the review has findings");
+  if (i.candidates > 0) return no("the review raised a possible defect and then rejected it, so a human must look");
+  if (i.openThreads > 0) return no("earlier findings are still open");
+  if (i.filesSkipped > 0 || i.unverified > 0 || i.triageSkipped > 0) return no("a model did not read or check all of the change");
+  if (i.allFiles.length === 0) return no("the pull request changes no files");
+  const never = makeIgnore([...NEVER_APPROVE, ...i.cfg.never]);
+  const allowed = makeIgnore(i.cfg.allowUnreviewed);
+  const blocked = i.allFiles.find((f) => never(f.path) || f.oldPath !== void 0 && never(f.oldPath));
+  if (blocked) return no(`\`${blocked.path.replace(/`/g, "")}\` is a path that needs a human review`);
+  const unread = i.allFiles.find((f) => (i.ignored(f.path) || f.binary || f.status === "deleted") && !allowed(f.path));
+  if (unread) return no(`\`${unread.path.replace(/`/g, "")}\` was not read by a model`);
+  const lines = i.allFiles.reduce((n, f) => n + f.additions + f.deletions, 0);
+  if (lines > i.cfg.maxChangedLines) return no(`the change has ${lines} lines, more than approve.max_changed_lines (${i.cfg.maxChangedLines})`);
+  if (i.risk === void 0) return no("the decision model gave no risk estimate for a part of the change");
+  if (i.risk >= i.cfg.maxRisk) return no(`the risk estimate is ${i.risk.toFixed(2)}, not below approve.max_risk (${i.cfg.maxRisk})`);
+  return { approve: true, reason: `a complete review found no defect, the change has ${lines} line${lines === 1 ? "" : "s"}, and the risk estimate is ${i.risk.toFixed(2)}` };
 }
 
 // src/git.ts
@@ -8611,7 +8656,8 @@ function readState(body) {
     if (typeof s.sha !== "string" || !/^[0-9a-f]{40}$/.test(s.sha)) return void 0;
     const base = typeof s.base === "string" && /^[0-9a-f]{40}$/.test(s.base) ? s.base : void 0;
     const usd = Number(s.usd) > 0 ? { usd: Number(s.usd) } : {};
-    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...usd, ...s.partial === true ? { partial: true, ...base ? { base } : {} } : { base: s.sha } };
+    const risk = typeof s.risk === "number" && s.risk >= 0 && s.risk <= 1 ? { risk: s.risk } : {};
+    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...usd, ...risk, ...s.partial === true ? { partial: true, ...base ? { base } : {} } : { base: s.sha } };
   } catch {
     return void 0;
   }
@@ -8633,6 +8679,7 @@ function formatSummary(i) {
   }
   if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
   if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", \u2026" : ""}`);
+  if (i.approval) lines.push("", i.approval.approved ? `**Approved automatically:** ${i.approval.reason}.` : `Not approved automatically: ${i.approval.reason}.`);
   if (i.overview?.length) lines.push(...i.overview);
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(
@@ -9854,6 +9901,8 @@ ${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = /* @__PURE__ */ new Set();
     let triageTokens = 0;
+    const risks = [];
+    let riskMissing = false;
     const differentModels = cfg.detectPassModels === "different" && cfg.detectPasses > 1;
     const firstModel = chunks.map(() => {
       let resolve;
@@ -9866,16 +9915,21 @@ ${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
       const diffText = chunk.map((p) => p.diff).join("\n\n");
       let triage;
       const skipMode = cfg.decision.skipBelow > 0;
-      if (lens === 0 && cfg.decision.triage && (skipMode || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
+      const needEstimate = skipMode || cfg.approve.mode === "safe";
+      if (lens === 0 && cfg.decision.triage && (needEstimate || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
         triageTokens += estimateTokens(diffText);
         const ask = () => router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.
 
 ${diffText}`, TRIAGE_QUESTIONS);
         triage = await ask();
-        for (let i = 0; skipMode && !triage && router.hasDecisionModel && i < 5; i++) {
+        for (let i = 0; needEstimate && !triage && router.hasDecisionModel && i < 5; i++) {
           await new Promise((r) => setTimeout(r, 13e3));
           triage = await ask();
         }
+      }
+      if (lens === 0) {
+        if (triage) risks.push(Math.max(...Object.values(triage)));
+        else riskMissing = true;
       }
       if (skipMode && triage && Math.max(...Object.values(triage)) < cfg.decision.skipBelow) {
         stats.triageSkipped++;
@@ -9944,6 +9998,7 @@ ${diffText}`, TRIAGE_QUESTIONS);
       }
     });
     stats.partsReviewed = reviewed.size;
+    if (!riskMissing && risks.length === chunks.length) stats.maxRisk = Math.max(0, ...risks);
     const missed = new Set(parts.filter((p) => !reviewed.has(p.id)).map((p) => p.file.path));
     stats.filesReviewed = new Set(parts.map((p) => p.file.path)).size - missed.size;
     stats.filesSkipped.push(...missed);
@@ -10258,7 +10313,8 @@ async function runOnPullRequest(o) {
     if (pr.draft && cfg.skipDrafts) return none("draft pull request");
     if (cfg.skipAuthors.includes(pr.author)) return none(`author ${pr.author} is in skip_authors`);
     const ignored = makeIgnore(cfg.ignore);
-    const files = parseDiff(await repo.diff(mergeBase, pr.headSha)).filter((f) => !ignored(f.path));
+    const allFiles = parseDiff(await repo.diff(mergeBase, pr.headSha));
+    const files = allFiles.filter((f) => !ignored(f.path));
     const byPath = new Map(files.map((f) => [f.path, f]));
     let focus;
     if (since && since !== pr.headSha && !missing.includes(since)) {
@@ -10378,6 +10434,43 @@ async function runOnPullRequest(o) {
       ...(prev?.usd ?? 0) + router.costUsd > 0 ? { usd: Math.round(((prev?.usd ?? 0) + router.costUsd) * 1e6) / 1e6 } : {},
       ...partial ? { partial, ...since ? { base: since } : {} } : {}
     };
+    const runRisk = focus && result.stats.parts === 0 ? 0 : result.stats.maxRisk;
+    const earlierRisk = focus ? prev?.risk : 0;
+    const risk = runRisk === void 0 || earlierRisk === void 0 ? void 0 : Math.max(runRisk, earlierRisk);
+    const keep = partial ? prev?.risk : risk;
+    if (keep !== void 0) state.risk = Math.round(keep * 1e3) / 1e3;
+    let approval;
+    if (cfg.approve.mode === "safe" && !readOnly) {
+      const d = approvalDecision({
+        cfg: cfg.approve,
+        allFiles,
+        ignored,
+        findings: fresh.length,
+        candidates: result.stats.candidates,
+        openThreads: threads.filter((t) => !t.isResolved).length,
+        incomplete: result.stats.incomplete,
+        filesSkipped: result.stats.filesSkipped.length,
+        unverified: result.stats.unverified,
+        triageSkipped: result.stats.triageSkipped,
+        risk,
+        draft: pr.draft
+      });
+      approval = { approved: false, reason: d.reason };
+      try {
+        const mine = await gh.approvalsBy(pr.number, self);
+        if (d.approve) {
+          if (!mine.some((r) => r.commitId === pr.headSha)) await gh.approve(pr.number, pr.headSha, `Micronit approves \`${pr.headSha.slice(0, 7)}\`: ${d.reason}. This is an automatic check, not a human review.`);
+          approval.approved = true;
+        } else {
+          for (const r of mine) await gh.dismissReview(pr.number, r.id, `Micronit does not approve ${pr.headSha.slice(0, 7)}: ${d.reason}.`);
+        }
+      } catch (e) {
+        if (!(e instanceof GitHubError)) throw e;
+        approval = { approved: false, reason: d.approve ? "GitHub refused the approval. Check that the workflow has `pull-requests: write` and that the repository lets GitHub Actions approve pull requests" : d.reason };
+        log(`approval step failed: ${e.message.slice(0, 160)}`);
+      }
+      log(`approval: ${approval.approved ? "approved" : "no"} (${approval.reason})`);
+    }
     const body = formatSummary({
       state,
       posted,
@@ -10392,7 +10485,8 @@ async function runOnPullRequest(o) {
       usage: router.usage,
       providers: [...router.perProvider.keys()],
       incremental: !!prev,
-      overview
+      overview,
+      approval
     });
     if (!readOnly) {
       try {

@@ -228,6 +228,44 @@ Micronit does not post a possible defect that the second model call did not chec
 
 Micronit keeps its state in the pull request. Each comment contains a hidden mark. The summary comment contains the last reviewed commit and the token count. Micronit uses only the marks in its own comments.
 
+## Automatic approval
+
+Micronit can approve a pull request. This is off by default. Use it only if you accept that Micronit does not find all defects: on the benchmark of real pull requests it found about half of the known defects. An approval means "the review found nothing", not "the change is correct".
+
+To turn it on, add this to `.micronit.yml` on the base branch:
+
+```yaml
+approve:
+  mode: safe
+```
+
+Micronit approves a commit only if all of these conditions are true:
+
+- The review is complete. A model read each changed file.
+- The review has no findings, the detector raised no possible defect, and no earlier Micronit finding is open.
+- The decision model gave a risk estimate for each part of the change, and the highest estimate is below `max_risk`.
+- The change is not larger than `max_changed_lines`.
+- The change does not touch `.github/**`, the Micronit configuration, or a path in `never`.
+- The pull request is not a draft.
+
+If a later commit does not meet the conditions, Micronit dismisses its earlier approval. The summary comment gives the reason each time.
+
+| Key | Default | Function |
+|---|---|---|
+| `approve.mode` | `off` | `safe` turns automatic approval on. |
+| `approve.max_changed_lines` | `300` | Largest change, added plus removed lines, that Micronit can approve. |
+| `approve.max_risk` | `0.2` | The highest risk estimate must be below this value. |
+| `approve.never` | `[]` | More paths that always need a human review. |
+| `approve.allow_unreviewed` | `[]` | Files that can change without a model reading them, for example `**/*.png`. Ignored files, binary files and deleted files prevent an approval unless they match. |
+
+Requirements and limits:
+
+- A Gemini key is necessary, because the risk estimate comes from the decision model.
+- In the repository settings, under Actions > General, select "Allow GitHub Actions to create and approve pull requests". Without it, GitHub refuses the approval.
+- GitHub does not count the approval if the branch rule requires a code owner review.
+- The configuration is read from the base branch. A pull request cannot turn approval on for itself.
+- Text in a pull request can try to persuade a model that the change is safe. The size limit, the risk estimate and the `never` paths reduce this risk. They do not remove it. Do not use automatic approval as the only review of code that handles secrets, payments or access control.
+
 ## Local use
 
 ```sh

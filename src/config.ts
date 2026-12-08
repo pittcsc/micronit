@@ -200,6 +200,8 @@ export interface Config {
   diagram: boolean;
   resolveOutdated: boolean;
   skipDrafts: boolean;
+  /** Automatic approval. Off by default. */
+  approve: { mode: "off" | "safe"; maxChangedLines: number; maxRisk: number; never: string[]; allowUnreviewed: string[] };
   skipAuthors: string[];
   /** Ordered fallback chain. Empty means "every preset whose key is present". */
   providers: ProviderConfig[];
@@ -287,6 +289,7 @@ export function defaultConfig(): Config {
     budget: { profile: "free", maxUsdPerReview: 0, maxUsdPerPr: 0 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12_000 },
+    approve: { mode: "off", maxChangedLines: 300, maxRisk: 0.2, never: [], allowUnreviewed: [] },
   };
 }
 
@@ -399,7 +402,7 @@ export function parseConfig(text: string | undefined): Config {
     throw new ConfigError(`invalid YAML: ${(e as Error).message.split("\n")[0]}`);
   }
   const root = obj(doc, ".micronit.yml");
-  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "budget", "static", "context"], "");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "budget", "static", "context", "approve"], "");
 
   if (root.instructions !== undefined) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
@@ -431,6 +434,16 @@ export function parseConfig(text: string | undefined): Config {
   cfg.resolveOutdated = bool(review, "resolve_outdated", "review", cfg.resolveOutdated);
   cfg.skipDrafts = bool(review, "skip_drafts", "review", cfg.skipDrafts);
   cfg.skipAuthors = strList(review, "skip_authors", "review", cfg.skipAuthors);
+
+  const approve = obj(root.approve, "approve");
+  unknownKeys(approve, ["mode", "max_changed_lines", "max_risk", "never", "allow_unreviewed"], "approve");
+  cfg.approve = {
+    mode: oneOf(approve, "mode", "approve", cfg.approve.mode, ["off", "safe"] as const),
+    maxChangedLines: Math.round(num(approve, "max_changed_lines", "approve", cfg.approve.maxChangedLines, 1, 5_000)),
+    maxRisk: num(approve, "max_risk", "approve", cfg.approve.maxRisk, 0, 1),
+    never: strList(approve, "never", "approve", cfg.approve.never),
+    allowUnreviewed: strList(approve, "allow_unreviewed", "approve", cfg.approve.allowUnreviewed),
+  };
 
   if (root.providers !== undefined) {
     if (!Array.isArray(root.providers)) throw new ConfigError("providers must be a list");

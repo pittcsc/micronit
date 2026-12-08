@@ -26,6 +26,8 @@ export interface RunState {
   partial?: boolean;
   /** The last commit that a run reviewed in full. Later runs review what changed since it. */
   base?: string;
+  /** Highest classifier estimate of a defect over all complete runs. Absent if a run had no estimate. */
+  risk?: number;
 }
 
 /**
@@ -121,7 +123,8 @@ export function readState(body: string): RunState | undefined {
     const base = typeof s.base === "string" && /^[0-9a-f]{40}$/.test(s.base) ? s.base : undefined;
     // State written before `partial` existed marks a full review.
     const usd = Number(s.usd) > 0 ? { usd: Number(s.usd) } : {};
-    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...usd, ...(s.partial === true ? { partial: true, ...(base ? { base } : {}) } : { base: s.sha }) };
+    const risk = typeof s.risk === "number" && s.risk >= 0 && s.risk <= 1 ? { risk: s.risk } : {};
+    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...usd, ...risk, ...(s.partial === true ? { partial: true, ...(base ? { base } : {}) } : { base: s.sha }) };
   } catch {
     return undefined;
   }
@@ -146,6 +149,8 @@ export interface SummaryInput {
   incremental: boolean;
   /** Pre-rendered overview sections (change table, sequence diagram). */
   overview?: string[];
+  /** Result of the automatic approval rule, when approve.mode is on. */
+  approval?: { approved: boolean; reason: string };
 }
 
 export function formatSummary(i: SummaryInput): string {
@@ -165,6 +170,7 @@ export function formatSummary(i: SummaryInput): string {
   }
   if (i.incomplete) lines.push("", `> Review is partial: ${sanitize(i.incomplete, 300)}`);
   if (i.filesSkipped.length) lines.push("", `Not reviewed (${i.filesSkipped.length}): ${i.filesSkipped.slice(0, 8).map((p) => `\`${p.replace(/`/g, "")}\``).join(", ")}${i.filesSkipped.length > 8 ? ", …" : ""}`);
+  if (i.approval) lines.push("", i.approval.approved ? `**Approved automatically:** ${i.approval.reason}.` : `Not approved automatically: ${i.approval.reason}.`);
   if (i.overview?.length) lines.push(...i.overview);
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(

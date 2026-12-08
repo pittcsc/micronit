@@ -12,7 +12,7 @@ import { git, makeRepo } from "./helpers.ts";
 const BOT = "github-actions[bot]";
 
 /** In-memory GitHub plus a chat endpoint, behind one fetch. */
-function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; noResolve?: boolean; llm: (system: string, user: string) => string }) {
+function world(opts: { dir: string; base: string; head: string; draft?: boolean; author?: string; rejectBatch?: boolean; readOnly?: boolean; noResolve?: boolean; risk?: number; noApprove?: boolean; llm: (system: string, user: string) => string }) {
   const state = {
     head: opts.head,
     issueComments: [] as { id: number; body: string; user: { login: string } }[],
@@ -20,6 +20,8 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
     reviews: 0,
     llmCalls: 0,
     replies: [] as string[],
+    approvals: [] as { id: number; state: string; commit_id: string; user: { login: string } }[],
+    risk: opts.risk ?? 0.05,
   };
   let ids = 100;
   const addThread = (c: { path: string; line: number; body: string }, login = BOT) =>
@@ -34,6 +36,7 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       state.llmCalls++;
       return json({ choices: [{ message: { content: opts.llm(body.messages[0].content, body.messages[1].content) } }], usage: { prompt_tokens: 500, completion_tokens: 50 } });
     }
+    if (url.endsWith("/decisions")) return json({ answers: Object.fromEntries(Object.keys(body.questions).map((k) => [k, { noul: body.input.startsWith("Diff of a pull request") ? state.risk : 0.95 }])) });
     if (url.endsWith("/graphql")) {
       if (body.query.includes("viewer")) return json({ data: { viewer: { login: BOT } } });
       if (body.query.includes("resolveReviewThread") && opts.noResolve) return json({ errors: [{ message: "Resource not accessible by integration" }] });
@@ -57,6 +60,16 @@ function world(opts: { dir: string; base: string; head: string; draft?: boolean;
       return json({});
     }
     if (opts.readOnly && method !== "GET") return json({ message: "Resource not accessible by integration" }, 403);
+    if (path === "/pulls/7/reviews" && method === "GET") return json(state.approvals);
+    if (path === "/pulls/7/reviews" && method === "POST" && body.event === "APPROVE") {
+      if (opts.noApprove) return json({ message: "GitHub Actions is not permitted to approve pull requests." }, 422);
+      state.approvals.push({ id: ++ids, state: "APPROVED", commit_id: body.commit_id, user: { login: BOT } });
+      return json({});
+    }
+    if (/\/pulls\/7\/reviews\/\d+\/dismissals/.test(path) && method === "PUT") {
+      state.approvals.find((r) => r.id === Number(path.split("/").at(-2)))!.state = "DISMISSED";
+      return json({});
+    }
     if (path === "/pulls/7/reviews" && method === "POST") {
       if (opts.rejectBatch) return json({ message: "Unprocessable" }, 422);
       state.reviews++;
@@ -267,4 +280,67 @@ test("a run that did not finish is repeated on the same commit, and does not nar
   const again = await w.run();
   assert.equal(again.status, "reviewed");
   assert.ok(w.state.llmCalls > calls);
+});
+
+const APPROVE_ON = { ".micronit.yml": "approve:\n  mode: safe\n" };
+const KEYS = { GROQ_API_KEY: "k", GEMINI_API_KEY: "g" };
+const live = (w: ReturnType<typeof world>) => w.state.approvals.filter((r) => r.state === "APPROVED");
+
+test("approve.mode safe approves a small change that a complete review found clean", async () => {
+  const { dir, shas } = makeRepo([{ ...BASE, ...APPROVE_ON }, { ...V2, ...APPROVE_ON }]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, llm: llm(true) });
+  await w.run(KEYS);
+  assert.deepEqual(live(w).map((r) => r.commit_id), [shas[1]]);
+  assert.match(w.state.issueComments[0]!.body, /\*\*Approved automatically:\*\*/);
+  assert.equal(readState(w.state.issueComments[0]!.body)!.risk, 0.05);
+});
+
+test("no approval: it is off by default, and the pull request cannot turn it on for itself", async () => {
+  const off = makeRepo([BASE, V2]);
+  const a = world({ dir: off.dir, base: off.shas[0]!, head: off.shas[1]!, llm: llm(true) });
+  await a.run(KEYS);
+  const self = makeRepo([BASE, { ...V2, ...APPROVE_ON }]);
+  const b = world({ dir: self.dir, base: self.shas[0]!, head: self.shas[1]!, llm: llm(true) });
+  await b.run(KEYS);
+  assert.deepEqual([live(a).length, live(b).length], [0, 0]);
+  assert.doesNotMatch(a.state.issueComments[0]!.body, /pproved/);
+});
+
+test("no approval with a finding, a high risk estimate, no risk estimate, or a workflow file in the change", async () => {
+  const turnedDown = (system: string): string => (system.includes("verifying one claim") ? JSON.stringify({ reasoning: "r", verdict: "rejected", confidence: 0.9, evidence: "" }) : llm(false)(system));
+  const cases: [Record<string, string>, boolean | typeof turnedDown, number, NodeJS.ProcessEnv, RegExp][] = [
+    [V1, false, 0.05, KEYS, /the review has findings/],
+    [V1, turnedDown, 0.05, KEYS, /raised a possible defect and then rejected it/],
+    [V2, true, 0.4, KEYS, /risk estimate is 0\.40/],
+    [V2, true, 0.05, { GROQ_API_KEY: "k" }, /gave no risk estimate/],
+    [{ ...V2, ".github/workflows/ci.yml": "on: push\n" }, true, 0.05, KEYS, /needs a human review/],
+    [{ ...V2, "package-lock.json": "{}\n" }, true, 0.05, KEYS, /was not read by a model/],
+  ];
+  for (const [head, fixed, risk, env, why] of cases) {
+    const { dir, shas } = makeRepo([{ ...BASE, ...APPROVE_ON }, { ...head, ...APPROVE_ON }]);
+    const w = world({ dir, base: shas[0]!, head: shas[1]!, risk, llm: typeof fixed === "function" ? fixed : llm(fixed) });
+    await w.run(env);
+    assert.equal(live(w).length, 0, String(why));
+    assert.match(w.state.issueComments[0]!.body, why);
+  }
+});
+
+test("a later commit that does not qualify dismisses the earlier approval", async () => {
+  const { dir, shas } = makeRepo([{ ...BASE, ...APPROVE_ON }, { ...V2, ...APPROVE_ON }, { ...V2, ...APPROVE_ON, "src/pay.js": "export const pay = (u) => charge(u);\n" }]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, llm: llm(true) });
+  await w.run(KEYS);
+  assert.equal(live(w).length, 1);
+  w.state.head = shas[2]!;
+  w.state.risk = 0.6;
+  await w.run(KEYS);
+  assert.equal(live(w).length, 0);
+  assert.match(w.state.issueComments[0]!.body, /Not approved automatically: the risk estimate is 0\.60/);
+});
+
+test("when GitHub refuses the approval, the review still completes and says why", async () => {
+  const { dir, shas } = makeRepo([{ ...BASE, ...APPROVE_ON }, { ...V2, ...APPROVE_ON }]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, noApprove: true, llm: llm(true) });
+  const out = await w.run(KEYS);
+  assert.equal(out.status, "reviewed");
+  assert.match(w.state.issueComments[0]!.body, /GitHub refused the approval/);
 });

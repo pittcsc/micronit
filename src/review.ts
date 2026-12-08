@@ -52,6 +52,8 @@ export interface ReviewStats {
   rejected: number;
   staticDirect: number;
   staticHints: number;
+  /** Highest classifier estimate of a defect over all parts. Undefined if any part got no estimate. */
+  maxRisk?: number;
   /** Set when the run stopped early (budget or rate limits). */
   incomplete?: string;
 }
@@ -400,6 +402,8 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = new Set<number>();
     let triageTokens = 0;
+    const risks: number[] = [];
+    let riskMissing = false;
     const differentModels = cfg.detectPassModels === "different" && cfg.detectPasses > 1;
     // Later passes of a chunk wait here for the model that answered its first pass.
     const firstModel = chunks.map(() => {
@@ -415,15 +419,21 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       const diffText = chunk.map((p) => p.diff).join("\n\n");
       let triage: Record<keyof typeof TRIAGE_QUESTIONS, number> | undefined;
       const skipMode = cfg.decision.skipBelow > 0;
-      if (lens === 0 && cfg.decision.triage && (skipMode || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
+      // An approval also depends on the estimate, so it gets the same wait.
+      const needEstimate = skipMode || cfg.approve.mode === "safe";
+      if (lens === 0 && cfg.decision.triage && (needEstimate || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
         triageTokens += estimateTokens(diffText);
         const ask = () => router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.\n\n${diffText}`, TRIAGE_QUESTIONS);
         triage = await ask();
         // When the estimate decides if the detector runs at all, it is worth a wait for the per-minute limit.
-        for (let i = 0; skipMode && !triage && router.hasDecisionModel && i < 5; i++) {
+        for (let i = 0; needEstimate && !triage && router.hasDecisionModel && i < 5; i++) {
           await new Promise((r) => setTimeout(r, 13_000));
           triage = await ask();
         }
+      }
+      if (lens === 0) {
+        if (triage) risks.push(Math.max(...Object.values(triage)));
+        else riskMissing = true;
       }
       if (skipMode && triage && Math.max(...Object.values(triage)) < cfg.decision.skipBelow) {
         // The classifier is nearly sure that this part has no defect: no generative request is made for it.
@@ -499,6 +509,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       }
     });
     stats.partsReviewed = reviewed.size;
+    if (!riskMissing && risks.length === chunks.length) stats.maxRisk = Math.max(0, ...risks);
     const missed = new Set(parts.filter((p) => !reviewed.has(p.id)).map((p) => p.file.path));
     stats.filesReviewed = new Set(parts.map((p) => p.file.path)).size - missed.size;
     stats.filesSkipped.push(...missed);

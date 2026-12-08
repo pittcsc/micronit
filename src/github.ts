@@ -213,6 +213,20 @@ export class GitHub {
     await this.request("POST", `${this.base}/pulls/${number}/reviews`, { commit_id: commitId, event: "COMMENT", body, comments });
   }
 
+  /** Ids of the approvals that `login` gave and that are still in effect. */
+  async approvalsBy(number: number, login: string): Promise<{ id: number; commitId: string }[]> {
+    const rows = await this.request<{ id: number; state: string; commit_id: string; user: { login: string } | null }[]>("GET", `${this.base}/pulls/${number}/reviews?per_page=100`);
+    return rows.filter((r) => r.user?.login === login && r.state === "APPROVED").map((r) => ({ id: r.id, commitId: r.commit_id }));
+  }
+
+  async approve(number: number, commitId: string, body: string): Promise<void> {
+    await this.request("POST", `${this.base}/pulls/${number}/reviews`, { commit_id: commitId, event: "APPROVE", body });
+  }
+
+  async dismissReview(number: number, reviewId: number, message: string): Promise<void> {
+    await this.request("PUT", `${this.base}/pulls/${number}/reviews/${reviewId}/dismissals`, { message });
+  }
+
   async createReviewComment(number: number, commitId: string, c: ReviewComment): Promise<void> {
     await this.request("POST", `${this.base}/pulls/${number}/comments`, { commit_id: commitId, ...c });
   }
