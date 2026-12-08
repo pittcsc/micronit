@@ -42,6 +42,8 @@ const { values: args } = parseArgs({
     "chunk-tokens": { type: "string" },
     passes: { type: "string" },
     "no-triage": { type: "boolean", default: false },
+    /** The detector is not called for a part of the diff that the classifier scores below this. */
+    "skip-below": { type: "string" },
     /** Spending profile and the cap in US dollars for each review. Paid models need both. */
     profile: { type: "string" },
     "max-usd": { type: "string" },
@@ -61,6 +63,8 @@ interface CaseResult {
   findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; screen?: number; source: string; matched: boolean }[];
   /** US dollars spent on paid models. */
   costUsd?: number;
+  /** Use of the generative models only. */
+  generative?: { inputTokens: number; outputTokens: number; calls: number };
   /** The case threw before it gave a result. It counts as zero defects found. */
   failed?: string;
   /**
@@ -95,6 +99,7 @@ function config(): Config {
   if (args["chunk-tokens"]) cfg.detectChunkTokens = Number(args["chunk-tokens"]);
   if (args.passes) cfg.detectPasses = Number(args.passes);
   if (args["no-triage"]) cfg.decision.triage = false;
+  if (args["skip-below"]) cfg.decision.skipBelow = Number(args["skip-below"]);
   if (args.profile === "budget" || args.profile === "quality") cfg.budget = { profile: args.profile, maxUsdPerReview: Number(args["max-usd"] ?? 0), maxUsdPerPr: Number(args["max-usd"] ?? 0) };
   return cfg;
 }
@@ -308,7 +313,7 @@ async function runMartian(): Promise<CaseResult[]> {
 // -------------------------------------------------------------------- report
 
 function record(name: string, golden: number, findings: CaseResult["findings"], caught: number, seconds: number, router: Router, stats: { candidates: number; rejected: number; ungrounded: number; lookups: number; incomplete?: string }, dropped: CaseResult["dropped"]): CaseResult {
-  return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()], costUsd: router.costUsd };
+  return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()], costUsd: router.costUsd, generative: [...router.perProvider].filter(([k]) => !k.includes("decision")).reduce((n, [, u]) => ({ inputTokens: n.inputTokens + u.inputTokens, outputTokens: n.outputTokens + u.outputTokens, calls: n.calls + u.calls }), { inputTokens: 0, outputTokens: 0, calls: 0 }) };
 }
 
 const partial: CaseResult[] = [];
@@ -349,6 +354,14 @@ function summarize(results: CaseResult[]) {
     p90Seconds: secs[Math.floor(secs.length * 0.9)] ?? 0,
     meanTokensPerPr: tokens.length ? Math.round(tokens.reduce((a, b) => a + b, 0) / tokens.length) : 0,
     meanCallsPerPr: results.length ? results.reduce((n, r) => n + r.calls, 0) / results.length : 0,
+    /** Tokens and requests of the generative models only: the decision model is counted apart. */
+    generativeInputTokens: results.reduce((n, r) => n + (r.generative?.inputTokens ?? 0), 0),
+    generatedTokens: results.reduce((n, r) => n + (r.generative?.outputTokens ?? 0), 0),
+    generativeRequests: results.reduce((n, r) => n + (r.generative?.calls ?? 0), 0),
+    decisionRequests: results.reduce((n, r) => n + r.calls - (r.generative?.calls ?? r.calls), 0),
+    requestsPerConfirmedDefect: caught ? results.reduce((n, r) => n + (r.generative?.calls ?? 0), 0) / caught : null,
+    generatedTokensPerConfirmedDefect: caught ? results.reduce((n, r) => n + (r.generative?.outputTokens ?? 0), 0) / caught : null,
+    completionRate: results.length ? results.filter((r) => !r.incomplete && !r.failed).length / results.length : 0,
     candidates: results.reduce((n, r) => n + r.candidates, 0),
     rejectedByVerifier: results.reduce((n, r) => n + r.rejected, 0),
     ungrounded: results.reduce((n, r) => n + r.ungrounded, 0),

@@ -7545,7 +7545,7 @@ function defaultConfig() {
       maxCandidates: 15,
       maxWaitSeconds: 240
     },
-    decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true },
+    decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true, skipBelow: 0 },
     budget: { profile: "free", maxUsdPerReview: 0, maxUsdPerPr: 0 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12e3 }
@@ -7690,9 +7690,10 @@ function parseConfig(text) {
   L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
   const dec = obj(root.decision, "decision");
-  unknownKeys(dec, ["enabled", "gate", "accept", "triage"], "decision");
+  unknownKeys(dec, ["enabled", "gate", "accept", "triage", "skip_below"], "decision");
   cfg.decision.enabled = bool(dec, "enabled", "decision", true);
   cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
+  cfg.decision.skipBelow = num(dec, "skip_below", "decision", 0, 0, 0.5);
   cfg.decision.triage = bool(dec, "triage", "decision", true);
   cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
   const bud = obj(root.budget, "budget");
@@ -9372,6 +9373,9 @@ var TRIAGE_LABELS = {
   regression: "regression (behaviour that callers depend on is broken, or a safeguard was removed)"
 };
 var TRIAGE_LENS = { security: 2, logic: 1, concurrency: 2, regression: 1 };
+function sanitizeForLog(text) {
+  return redactSecrets(text).replace(/\s+/g, " ").slice(0, 200);
+}
 var TRIAGE_QUESTIONS = {
   security: "Does this change add code with a security defect, such as injection, path traversal, a missing or bypassable authorization check, or trust in data that the client controls? Answer no if the added code is safe.",
   logic: "Does this change add code with a behaviour defect, such as a wrong condition or operator, an off-by-one error, a missing null or empty case that realistic input reaches, or an error that is lost? Answer no if the added code behaves correctly.",
@@ -9447,7 +9451,7 @@ async function review(input) {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageSkipped: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions + f.deletions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
@@ -9513,11 +9517,23 @@ ${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
       const paths = new Set(chunk.map((p) => p.file.path));
       const diffText = chunk.map((p) => p.diff).join("\n\n");
       let triage;
-      if (lens === 0 && cfg.decision.triage && triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE) {
+      const skipMode = cfg.decision.skipBelow > 0;
+      if (lens === 0 && cfg.decision.triage && (skipMode || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
         triageTokens += estimateTokens(diffText);
-        triage = await router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.
+        const ask = () => router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.
 
 ${diffText}`, TRIAGE_QUESTIONS);
+        triage = await ask();
+        for (let i = 0; skipMode && !triage && router.hasDecisionModel && i < 5; i++) {
+          await new Promise((r) => setTimeout(r, 13e3));
+          triage = await ask();
+        }
+      }
+      if (skipMode && triage && Math.max(...Object.values(triage)) < cfg.decision.skipBelow) {
+        stats.triageSkipped++;
+        for (const p of chunk) reviewed.add(p.id);
+        log(`chunk ${idx + 1}/${chunks.length}: skipped, classifier maximum ${Math.max(...Object.values(triage)).toFixed(2)}`);
+        return;
       }
       const ranked = triage ? Object.entries(triage).sort((a, b) => b[1] - a[1]) : [];
       const detect = (lensIndex) => detectMessages({
@@ -9537,15 +9553,20 @@ ${diffText}`, TRIAGE_QUESTIONS);
         for (const lensIndex of [lens, -1]) {
           if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0][0]] : lensIndex);
-          const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
-          const json = extractJson(res.text);
-          const parsed = Array.isArray(json) ? { findings: json } : typeof json === "object" && json !== null ? { findings: json.findings ?? [] } : void 0;
-          const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
-          if (!parsed || !Array.isArray(parsed.findings)) {
+          let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+          let parsed = extractJson(res.text);
+          if (!Array.isArray(parsed?.findings)) {
             stats.unusableReplies++;
-            log(`chunk ${idx + 1}: reply from ${res.provider} was not usable JSON: ${JSON.stringify(res.text.slice(0, 160))}`);
-            continue;
+            log(`chunk ${idx + 1}: reply from ${res.provider} did not match the schema, asking again: ${JSON.stringify(sanitizeForLog(res.text))}`);
+            res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect", avoid: res.model });
+            parsed = extractJson(res.text);
+            if (!Array.isArray(parsed?.findings)) {
+              stats.unusableReplies++;
+              log(`chunk ${idx + 1}: second reply from ${res.provider} did not match the schema: ${JSON.stringify(sanitizeForLog(res.text))}`);
+              continue;
+            }
           }
+          const list = parsed.findings.slice(0, 8);
           for (const raw of list) {
             const f = validateCandidate(raw, byPath, cfg);
             if (f === "ungrounded") stats.ungrounded++;

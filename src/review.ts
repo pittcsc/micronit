@@ -40,6 +40,8 @@ export interface ReviewStats {
   partsReviewed: number;
   /** Detection replies that were not usable JSON. */
   unusableReplies: number;
+  /** Parts that got no generative request because the classifier scored them below decision.skip_below. */
+  triageSkipped: number;
   /** Second detection requests made because the classifier was nearly sure and the first found nothing. */
   triageRetries: number;
   /** Candidates dropped by the decision-model pre-screen. */
@@ -236,6 +238,11 @@ const TRIAGE_LABELS = {
 /** The focused detection pass (index into DETECT_LENSES) for each family. */
 const TRIAGE_LENS = { security: 2, logic: 1, concurrency: 2, regression: 1 };
 
+/** A short piece of a model reply for the log, with secrets hidden and no line breaks. */
+function sanitizeForLog(text: string): string {
+  return redactSecrets(text).replace(/\s+/g, " ").slice(0, 200);
+}
+
 /** Yes/no questions about a diff, one for each family of defect. */
 export const TRIAGE_QUESTIONS = {
   security: "Does this change add code with a security defect, such as injection, path traversal, a missing or bypassable authorization check, or trust in data that the client controls? Answer no if the added code is safe.",
@@ -313,7 +320,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageSkipped: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
 
   // A change that only removes lines is reviewed too: the removed line can be a safeguard.
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions + f.deletions > 0);
@@ -400,9 +407,23 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       // look for, and decides if an empty answer deserves a second, focused request.
       const diffText = chunk.map((p) => p.diff).join("\n\n");
       let triage: Record<keyof typeof TRIAGE_QUESTIONS, number> | undefined;
-      if (lens === 0 && cfg.decision.triage && triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE) {
+      const skipMode = cfg.decision.skipBelow > 0;
+      if (lens === 0 && cfg.decision.triage && (skipMode || triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE)) {
         triageTokens += estimateTokens(diffText);
-        triage = await router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.\n\n${diffText}`, TRIAGE_QUESTIONS);
+        const ask = () => router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.\n\n${diffText}`, TRIAGE_QUESTIONS);
+        triage = await ask();
+        // When the estimate decides if the detector runs at all, it is worth a wait for the per-minute limit.
+        for (let i = 0; skipMode && !triage && router.hasDecisionModel && i < 5; i++) {
+          await new Promise((r) => setTimeout(r, 13_000));
+          triage = await ask();
+        }
+      }
+      if (skipMode && triage && Math.max(...Object.values(triage)) < cfg.decision.skipBelow) {
+        // The classifier is nearly sure that this part has no defect: no generative request is made for it.
+        stats.triageSkipped++;
+        for (const p of chunk) reviewed.add(p.id);
+        log(`chunk ${idx + 1}/${chunks.length}: skipped, classifier maximum ${Math.max(...Object.values(triage)).toFixed(2)}`);
+        return;
       }
       const ranked = triage ? (Object.entries(triage) as [keyof typeof TRIAGE_QUESTIONS, number][]).sort((a, b) => b[1] - a[1]) : [];
       const detect = (lensIndex: number) => detectMessages({
@@ -423,17 +444,22 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           // Second request: only when the first found nothing and the classifier is nearly sure.
           if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
           const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0]![0]] : lensIndex);
-        const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
-        const json = extractJson(res.text) as unknown;
-        // Valid JSON with no findings in it ({}, {"findings":null}, []) is an answer: "none".
-        const parsed = Array.isArray(json) ? { findings: json } : typeof json === "object" && json !== null ? { findings: (json as { findings?: unknown }).findings ?? [] } : undefined;
-        const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
-        if (!parsed || !Array.isArray(parsed.findings)) {
-          // No usable answer is not the same as "no defects": these parts stay unreviewed.
+        // Only {"findings":[...]} is an answer. An empty reply, {}, null or prose is a failed
+        // request, never "no defects": it is asked again once, and then the part stays unreviewed.
+        let res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+        let parsed = extractJson(res.text) as { findings?: unknown } | undefined;
+        if (!Array.isArray(parsed?.findings)) {
           stats.unusableReplies++;
-          log(`chunk ${idx + 1}: reply from ${res.provider} was not usable JSON: ${JSON.stringify(res.text.slice(0, 160))}`);
-          continue;
+          log(`chunk ${idx + 1}: reply from ${res.provider} did not match the schema, asking again: ${JSON.stringify(sanitizeForLog(res.text))}`);
+          res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect", avoid: res.model });
+          parsed = extractJson(res.text) as { findings?: unknown } | undefined;
+          if (!Array.isArray(parsed?.findings)) {
+            stats.unusableReplies++;
+            log(`chunk ${idx + 1}: second reply from ${res.provider} did not match the schema: ${JSON.stringify(sanitizeForLog(res.text))}`);
+            continue;
+          }
         }
+        const list = parsed.findings.slice(0, 8);
         for (const raw of list) {
           const f = validateCandidate(raw as RawCandidate, byPath, cfg);
           // A candidate for a file outside this chunk was not derived from its diff.

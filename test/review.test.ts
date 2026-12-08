@@ -233,7 +233,7 @@ test("the decision-model gate drops a candidate before the generative verifier i
     const f = (async (url: string | URL | Request, init?: RequestInit) =>
       String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
     const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
-    const cfg = { ...defaultConfig(), decision: { enabled: true, gate, accept: 0.9, triage: false } };
+    const cfg = { ...defaultConfig(), decision: { enabled: true, gate, accept: 0.9, triage: false, skipBelow: 0 } };
     const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.equal(res.findings.length, expectFindings, `p=${p} gate=${gate}`);
     assert.equal(chat.calls.filter(isVerify).length, expectVerifyCalls);
@@ -316,10 +316,39 @@ test("a diff larger than one request is reviewed in parts, and an unusable reply
   assert.ok(res.stats.parts > 3);
   assert.deepEqual([res.stats.partsReviewed, res.stats.filesSkipped, res.stats.incomplete], [res.stats.parts, [], undefined]);
 
-  const bad = fakeFetch((_c, n) => ({ content: n === 2 ? "I could not find anything wrong." : '{"findings":[]}' }));
+  // One part gets prose, then {} on the retry: neither is an answer.
+  let asked = 0;
+  const bad = fakeFetch((c) => ({ content: /\(part 2 of/.test(c.body.messages[1]!.content) ? (asked++ === 0 ? "I could not find anything wrong." : "{}") : '{"findings":[]}' }));
   const res2 = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: router(bad.fetch, { maxCalls: 60 }) });
-  assert.equal(res2.stats.unusableReplies, 1);
+  assert.deepEqual([res2.stats.unusableReplies, asked], [2, 2]);
   assert.ok(res2.stats.partsReviewed < res2.stats.parts);
   assert.match(res2.stats.incomplete ?? "", /no usable answer/);
   assert.equal(res2.stats.filesSkipped.length, 1);
+});
+
+test("a reply with the wrong shape is asked again once; a good second reply counts", async () => {
+  const { repo, files, headRef } = await setup();
+  // An empty reply never gets this far: the router treats it as a failed request and sends it again.
+  for (const first of ["{}", '{"findings":null}', "[]", "No problems here."]) {
+    const f = fakeFetch((c, n) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : n === 1 ? first || " " : JSON.stringify({ findings: [candidate()] }) }));
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: router(f.fetch) });
+    assert.deepEqual([res.findings.length, res.stats.unusableReplies, res.stats.incomplete], [1, 1, undefined], JSON.stringify(first));
+  }
+});
+
+test("with decision.skip_below, a part that the classifier scores very low gets no generative request", async () => {
+  const { repo, files, headRef } = await setup();
+  const decision = { url: "https://d.example/decisions", model: "dec-1", apiKeyEnv: "P1_KEY", rpm: 100, tpm: 1_000_000, maxInputTokens: 50_000 };
+  for (const [score, expectCalls] of [[0.05, 0], [0.4, 1]] as const) {
+    const chat = fakeFetch(() => ({ content: '{"findings":[]}' }));
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).endsWith("/decisions")) return chat.fetch(url, init);
+      const keys = Object.keys(JSON.parse(String(init?.body)).questions);
+      return new Response(JSON.stringify({ answers: Object.fromEntries(keys.map((k) => [k, { noul: score }])), usage: { total_input_tokens: 10 } }));
+    }) as typeof fetch;
+    const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
+    const cfg = { ...defaultConfig(), decision: { ...defaultConfig().decision, skipBelow: 0.15 } };
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
+    assert.deepEqual([chat.calls.length, res.stats.triageSkipped, res.stats.incomplete], [expectCalls, expectCalls ? 0 : 1, undefined]);
+  }
 });
