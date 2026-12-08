@@ -79,3 +79,17 @@ test("ignore globs", () => {
   for (const p of ["node_modules/a/b.js", "web/node_modules/x.js", "yarn.lock", "a/b/Cargo.lock", "docs/a/b.md", "src/api.gen.ts"]) assert.ok(ignored(p), p);
   for (const p of ["src/a.ts", "src/deep/api.gen.ts", "mydocs/a.md", "lockfile.ts"]) assert.ok(!ignored(p), p);
 });
+
+test("paid models need a profile and a cap; the free profile never resolves one", () => {
+  const env = { OPENROUTER_API_KEY: "k" };
+  const names = (yaml: string) => resolveProviders(parseConfig(yaml), env).map((p) => p.name);
+  assert.deepEqual(names(""), ["openrouter", "openrouter:recursive/flint-v1.1:free"]);
+  const withPaid = names("budget:\n  profile: budget\n  max_usd_per_review: 0.05\n");
+  assert.ok(withPaid.includes("openrouter-paid") && withPaid.includes("openrouter-paid:deepseek/deepseek-v4-flash"));
+  const cfg = parseConfig("budget:\n  profile: quality\n  max_usd_per_review: 0.05\n");
+  assert.deepEqual([cfg.budget.maxUsdPerPr, resolveProviders(cfg, env).find((p) => p.name === "openrouter-paid")!.outputPrice], [0.2, 0.36]);
+  assert.throws(() => parseConfig("budget:\n  profile: budget\n"), /max_usd_per_review/);
+  // A custom paid provider with no prices cannot be costed, so it is not used.
+  const custom = parseConfig("budget: { profile: budget, max_usd_per_review: 1 }\nproviders: [{ name: x, base_url: https://x.example/v1, model: m, api_key_env: OPENROUTER_API_KEY, paid: true }]");
+  assert.deepEqual(resolveProviders(custom, env), []);
+});

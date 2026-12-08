@@ -14,6 +14,7 @@ const KEY_INPUTS: Record<string, string> = {
   "cerebras-api-key": "CEREBRAS_API_KEY",
   "groq-api-key": "GROQ_API_KEY",
   "openrouter-api-key": "OPENROUTER_API_KEY",
+  "nvidia-api-key": "NVIDIA_API_KEY",
   "llm-api-key": "MICRONIT_LLM_API_KEY",
 };
 

@@ -67,3 +67,9 @@ static:
 context:
   enabled: true
   max_tokens: 12000            # codebase context per file
+
+# Paid models. The default is "free": no paid model is called.
+# budget:
+#   profile: budget            # free | budget | quality
+#   max_usd_per_review: 0.02   # hard limit for one review
+#   max_usd_per_pr: 0.10       # hard limit for all reviews of one pull request

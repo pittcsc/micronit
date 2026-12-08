@@ -437,6 +437,8 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           // A candidate for a file outside this chunk was not derived from its diff.
           if (f === "ungrounded") stats.ungrounded++;
           else if (f && paths.has(f.file)) {
+            // Remembered so that a different model checks the finding, when one is available.
+            f.detectedBy = res.model;
             candidates.push(f);
             found++;
           }
@@ -515,7 +517,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
       const messages = verifyMessages({ fence, instructions: cfg.instructions, finding: f, fileDiff, window: code, context, lookups: cfg.maxLookupRounds });
       let v: Verdict | undefined;
       for (let round = 0; ; round++) {
-        const res = await router.chat({ messages, schema: VERIFY_SCHEMA, stage: "verify", maxOutputTokens: 2_500 });
+        const res = await router.chat({ messages, schema: VERIFY_SCHEMA, stage: "verify", maxOutputTokens: 2_500, avoid: f.detectedBy });
         const need = round < cfg.maxLookupRounds ? parseLookups(res.text) : [];
         if (need.length === 0) {
           v = parseVerdict(res.text);

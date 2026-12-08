@@ -12,6 +12,8 @@ export interface ChatRequest {
   /** "decide" marks simple classification or summarising steps that a cheaper model can do. */
   stage: "detect" | "verify" | "decide";
   maxOutputTokens?: number;
+  /** A model to keep away from if another of the same tier can answer: used so that a finding is not checked by the model that made it. */
+  avoid?: string;
   /** Set by the router after it has retried a cut-off reply once. */
   retriedTruncation?: boolean;
   /** Set on the retry after a provider rejected its own structured output. */
@@ -24,6 +26,8 @@ export interface ChatResponse {
   model: string;
   inputTokens: number;
   outputTokens: number;
+  /** The cost the provider reported for this request, when it reports one. */
+  costUsd?: number;
 }
 
 export interface Budget {
@@ -32,6 +36,10 @@ export interface Budget {
   maxCalls: number;
   /** Total seconds the run may spend sleeping on rate limits. */
   maxWaitSeconds: number;
+  /** Most US dollars the run may spend on paid models. Absent or 0: no paid call is made. */
+  maxUsd?: number;
+  /** "quality" sends requests to paid models first; otherwise they come after every free model. */
+  paidFirst?: boolean;
 }
 
 type FetchFn = typeof fetch;
@@ -66,6 +74,25 @@ interface ProviderState {
   failures: number;
 }
 
+const DETECT_PATIENCE_MS = 20_000;
+
+/**
+ * Which tier each stage wants first (lower is better).
+ * Detection finds the defects, so it gets the strongest model. Verification
+ * keeps strong quota for detection unless quality comes first. Summaries and
+ * yes/no steps go to the lightest model that is available.
+ */
+function rank(stage: ChatRequest["stage"], tier: ProviderConfig["tier"], quality: boolean): number {
+  const t = tier ?? "standard";
+  const table = stage === "detect" ? { strong: 0, standard: 1, light: 2 } : stage === "verify" ? (quality ? { strong: 0, standard: 1, light: 2 } : { standard: 0, strong: 1, light: 2 }) : { light: 0, standard: 1, strong: 2 };
+  return table[t];
+}
+
+/** US dollars for a request, from the provider's prices for 1,000,000 tokens. */
+function price(cfg: ProviderConfig, inputTokens: number, outputTokens: number): number {
+  return (inputTokens * (cfg.inputPrice ?? 0) + outputTokens * (cfg.outputPrice ?? 0)) / 1_000_000;
+}
+
 const REQUEST_TIMEOUT_MS = 120_000;
 
 /**
@@ -81,6 +108,8 @@ const REQUEST_TIMEOUT_MS = 120_000;
 export class Router {
   readonly usage: Usage = { inputTokens: 0, outputTokens: 0, calls: 0 };
   readonly perProvider = new Map<string, Usage>();
+  /** US dollars spent on paid models in this run, counted from the tokens each reply reported. */
+  costUsd = 0;
   private states: ProviderState[];
   private waitedMs = 0;
   private decision?: DecisionConfig;
@@ -189,6 +218,26 @@ export class Router {
     return Math.max(0, this.budget.maxInputTokens - this.usage.inputTokens);
   }
 
+  /** Indices of the providers in the order this request should try them. */
+  private order(req: ChatRequest): number[] {
+    const key = (i: number): number => {
+      const c = this.states[i]!.cfg;
+      const paid = c.paid ? (this.budget.paidFirst ? -1 : 1) : 0;
+      // Free before paid (or the reverse), then the tier this stage wants, then a model other than the one to avoid.
+      return paid * 100 + rank(req.stage, c.tier, !!this.budget.paidFirst) * 10 + (req.avoid && c.model === req.avoid ? 1 : 0);
+    };
+    return this.states.map((_, i) => i).sort((a, b) => key(a) - key(b) || a - b);
+  }
+
+  /** A paid model is used only if the worst-case cost of the request still fits under the cap. */
+  private affordable(s: ProviderState, req: ChatRequest, promptTokens: number): boolean {
+    if (!s.cfg.paid) return true;
+    const cap = this.budget.maxUsd ?? 0;
+    // A cut-off reply is retried once with double the room, so allow for that.
+    const worst = price(s.cfg, promptTokens, (req.maxOutputTokens ?? s.cfg.maxOutputTokens) * 2);
+    return cap > 0 && this.costUsd + worst <= cap;
+  }
+
   /** Milliseconds until this provider may take a request of `tokens`, or Infinity if it never can. */
   private waitFor(s: ProviderState, tokens: number): number {
     if (s.dead || tokens > s.cfg.maxInputTokens) return Infinity;
@@ -222,8 +271,15 @@ export class Router {
       if (this.usage.outputTokens >= this.budget.maxOutputTokens)
         throw new BudgetExceeded(`output token budget reached (${this.budget.maxOutputTokens})`);
 
-      const waits = this.states.map((s) => this.waitFor(s, promptTokens));
-      const ready = waits.findIndex((w) => w === 0);
+      const order = this.order(req);
+      const waits = this.states.map((s) => (this.affordable(s, req, promptTokens) ? this.waitFor(s, promptTokens) : Infinity));
+      let ready = order.find((i) => waits[i] === 0) ?? -1;
+      // Detection is worth a short wait for a better model that is only throttled.
+      if (ready !== -1 && req.stage === "detect") {
+        const better = order.slice(0, order.indexOf(ready)).filter((i) => rank(req.stage, this.states[i]!.cfg.tier, false) < rank(req.stage, this.states[ready]!.cfg.tier, false));
+        const soon = Math.min(Infinity, ...better.map((i) => waits[i]!));
+        if (soon <= DETECT_PATIENCE_MS && this.waitedMs + soon <= this.budget.maxWaitSeconds * 1000) ready = -1;
+      }
       if (ready === -1) {
         const soonest = Math.min(...waits);
         if (!Number.isFinite(soonest)) throw new NoProviderAvailable(`no provider can take this request: ${lastError}`);
@@ -244,6 +300,8 @@ export class Router {
         this.log(`${req.stage} via ${s.cfg.name}: ${((this.now() - sentAt) / 1000).toFixed(1)}s, ${res.inputTokens || promptTokens} in / ${res.outputTokens} out`);
         s.failures = 0;
         this.record(s.cfg.name, res.inputTokens || promptTokens, res.outputTokens);
+        // The larger of the provider's figure and our own count, so the cap errs on the safe side.
+        if (s.cfg.paid) this.costUsd += Math.max(res.costUsd ?? 0, price(s.cfg, res.inputTokens || promptTokens, res.outputTokens));
         return res;
       } catch (e) {
         const err = e as ProviderError;
@@ -251,6 +309,10 @@ export class Router {
         this.log(`provider ${s.cfg.name} failed after ${((this.now() - sentAt) / 1000).toFixed(1)}s: ${err.message.split("\n")[0]!.slice(0, 160)}`);
         // The request was sent, so count its prompt against the budget even though it failed.
         this.record(s.cfg.name, err.kind === "rate" ? 0 : promptTokens, 0);
+        // A failed paid request can still be billed for its prompt; count it so the cap stays safe.
+        // A reply that was generated and then lost (cut off, empty, malformed) is billed in full.
+        if (s.cfg.paid && err.kind !== "rate" && err.kind !== "auth")
+          this.costUsd += price(s.cfg, promptTokens, err.kind === "fatal" || err.kind === "format" ? 0 : Math.min(req.maxOutputTokens ?? s.cfg.maxOutputTokens, s.cfg.maxOutputTokens * 2));
         if (err.kind === "format" && !req.plain) {
           // The provider's own JSON mode refused the reply. Ask again without it:
           // the prompt already asks for JSON and the caller validates it.
@@ -341,7 +403,7 @@ export class Router {
 
     let json: {
       choices?: { message?: { content?: string | null }; finish_reason?: string }[];
-      usage?: { prompt_tokens?: number; completion_tokens?: number };
+      usage?: { prompt_tokens?: number; completion_tokens?: number; cost?: number };
     };
     try {
       json = JSON.parse(text);
@@ -358,7 +420,9 @@ export class Router {
       provider: cfg.name,
       model,
       inputTokens: json.usage?.prompt_tokens ?? 0,
+      // completion_tokens includes reasoning tokens on these APIs.
       outputTokens: json.usage?.completion_tokens ?? estimateTokens(content),
+      costUsd: typeof json.usage?.cost === "number" && json.usage.cost >= 0 ? json.usage.cost : undefined,
     };
   }
 }

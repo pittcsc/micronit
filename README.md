@@ -81,6 +81,7 @@ Do not use `pull_request_target` unless it is necessary. Since December 2026, Gi
 | `cerebras-api-key` | Key for Cerebras. |
 | `groq-api-key` | Key for Groq. |
 | `openrouter-api-key` | Key for OpenRouter. |
+| `nvidia-api-key` | Key for NVIDIA NIM. |
 | `llm-api-key` | Key for a custom provider that you set in `.micronit.yml`. |
 | `sarif` | Path to a SARIF file from a different analyzer. Micronit checks the results that are on added lines. |
 | `fail-on` | The job fails if a finding has this severity or a higher severity. The default is `none`. |
@@ -127,17 +128,49 @@ An unknown key is an error. Thus, a spelling error does not go unseen.
 | Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | The free tier permits 20 requests each day for each strong model. Micronit then uses the subsequent model in its list: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. Google can use free-tier data to improve its products. Use a different provider for private code. |
 | Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | The free tier permits 5 requests each minute. |
 | Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits 8,000 tokens each minute and a limited number of tokens each day for each model. Micronit sends small parts of the diff. When the daily limit of a model is used, Micronit uses `qwen/qwen3.8-27b` and then `openai/gpt-oss-20b`. |
-| OpenRouter | `OPENROUTER_API_KEY` | `recursive/flint-v1.1:free` | The free tier permits 50 requests each day. |
+| NVIDIA NIM | `NVIDIA_API_KEY` | `moonshotai/kimi-k3.1-pro` | Then `nvidia/nemotron-3-ultra-550b-a55b`. NVIDIA gives free access for development and tests. Read the NVIDIA terms before you use it for production. The limits are not measured yet. |
+| OpenRouter | `OPENROUTER_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Then `recursive/flint-v1.1:free`. The free tier permits 50 requests each day. Free models can keep your prompts for training. The quality is not measured yet. |
 | Ollama | None. Set `MICRONIT_OLLAMA=1`. | `qwen2.5-coder:7b` | For self-hosted runners and local use. In the benchmark, an 8B model found the defects in small test pull requests but found none in 10 real pull requests. Use a larger model. |
 | Custom | Your selection | Your selection | Any endpoint that is compatible with the OpenAI chat API. Set it in `.micronit.yml`. |
 
-If you set more than one key, Micronit uses the first model of each provider in the sequence of the table. Then it uses the other models of each provider. If a model is rate limited or fails, Micronit uses the subsequent model.
+### Which model does which step
+
+Each model has a tier: `strong`, `standard`, or `light`. Micronit gives each step to the tier that it needs:
+
+| Step | First selection | Reason |
+|---|---|---|
+| Detection | `strong`, then `standard`, then `light` | Detection finds the defects. It gets the best model. If a strong model is rate limited for 20 seconds or less, Micronit waits for it. |
+| Verification | `standard`, then `strong`, then `light` | The decision model does the first check. This keeps the daily quota of the strong models for detection. Micronit prefers a model that is not the model that found the defect. |
+| Summary, diagram, and yes or no steps | `light`, then `standard`, then `strong` | These steps are simple. |
+
+If a model is rate limited or fails, Micronit uses the subsequent model. In a tier, the sequence of the providers is the sequence of the table.
 
 We recommend two keys: Gemini (for the decision model and the lite models) and Groq (for a second strong model).
 
 Free-tier limits and model names change frequently. You can change each preset value in `.micronit.yml`. You can also set `MICRONIT_<PROVIDER>_MODEL` in the `env` of the job.
 
 To set your own list of models for one provider, use `fallback_models` in `.micronit.yml`.
+
+### Paid models (optional)
+
+Micronit does not use a paid model unless you set a profile and a limit in `.micronit.yml`:
+
+```yaml
+budget:
+  profile: budget          # free (default), budget, or quality
+  max_usd_per_review: 0.02
+  max_usd_per_pr: 0.10
+```
+
+- `free`: Micronit calls no paid model.
+- `budget`: Micronit calls a paid model only if no free model can do the request.
+- `quality`: Micronit calls the paid models first, and uses a strong model for verification.
+
+The paid preset uses your OpenRouter key: `openai/gpt-oss-120b` (0.09 USD for 1M input tokens, 0.36 USD for 1M output tokens), then `deepseek/deepseek-v4-flash`. To add a different paid model, set `paid: true`, `input_price`, and `output_price` on a provider.
+
+The limits are hard. Before each paid request, Micronit calculates the maximum cost of the request. If that cost does not fit below the limit, Micronit does not send the request. Micronit counts reasoning tokens, lost replies, and the cost that the provider reports. The summary comment shows the cost.
+
+Micronit has no server, thus it cannot count the cost of a month across all pull requests. For a monthly limit, set a credit limit on the API key at the provider. OpenRouter permits a limit for each key.
 
 ### Decision model
 

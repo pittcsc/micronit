@@ -13,7 +13,17 @@ export interface ProviderConfig {
    * More models on the same endpoint and key, tried in order after `model`.
    * Free tiers cap each model separately, so a chain multiplies the daily allowance.
    */
-  fallbackModels?: string[];
+  fallbackModels?: (string | FallbackModel)[];
+  /**
+   * How capable the model is. The router gives detection to the strongest
+   * model that is available and keeps light models for simple steps.
+   */
+  tier?: Tier;
+  /** The provider charges for this model. It is used only when a spending cap permits it. */
+  paid?: boolean;
+  /** US dollars for 1,000,000 input and output tokens. Needed for a paid model. */
+  inputPrice?: number;
+  outputPrice?: number;
   /** Name of the environment variable holding the key. Empty for keyless local servers. */
   apiKeyEnv: string;
   /** Requests per minute the client allows itself. */
@@ -37,6 +47,14 @@ export interface ProviderConfig {
  * honoured. Checked 2026-12; providers change these often, so every field can
  * be overridden in `.micronit.yml`.
  */
+export type Tier = "strong" | "standard" | "light";
+export interface FallbackModel {
+  model: string;
+  tier?: Tier;
+  inputPrice?: number;
+  outputPrice?: number;
+}
+
 export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
   gemini: {
     name: "gemini",
@@ -45,10 +63,14 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     // Measured 2026-12: the free tier gives each strong model 20 requests a day
     // (gemini-3.5-flash shares the gemini-3.6-flash quota). The strong model is
     // kept for detection; verification uses the decision model and a lite model.
-    fallbackModels: ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"],
-    verifyModel: "gemini-3.5-flash-lite",
+    tier: "strong",
+    fallbackModels: [
+      { model: "gemini-3.8-flash", tier: "standard" },
+      { model: "gemini-3.6-flash", tier: "standard" },
+      { model: "gemini-3.5-flash-lite", tier: "light" },
+      { model: "gemini-3.1-flash-lite", tier: "light" },
+    ],
     timeoutSeconds: 60,
-    decisionModel: "gemini-3.5-flash-lite",
     apiKeyEnv: "GEMINI_API_KEY",
     rpm: 8,
     tpm: 200_000,
@@ -60,6 +82,7 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     name: "cerebras",
     baseUrl: "https://api.cerebras.ai/v1",
     model: "gpt-oss-120b",
+    tier: "strong",
     apiKeyEnv: "CEREBRAS_API_KEY",
     rpm: 5,
     tpm: 28_000,
@@ -72,7 +95,8 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     baseUrl: "https://api.groq.com/openai/v1",
     model: "openai/gpt-oss-120b",
     // Measured 2026-12: each model has its own limit of tokens per day.
-    fallbackModels: ["qwen/qwen3.8-27b", "openai/gpt-oss-20b"],
+    tier: "strong",
+    fallbackModels: [{ model: "qwen/qwen3.8-27b", tier: "standard" }, { model: "openai/gpt-oss-20b", tier: "light" }],
     apiKeyEnv: "GROQ_API_KEY",
     rpm: 25,
     tpm: 7_500,
@@ -82,15 +106,51 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     // The same prompts without it gave valid JSON, which Micronit validates itself.
     structured: "none",
   },
+  nvidia: {
+    name: "nvidia",
+    baseUrl: "https://integrate.api.nvidia.com/v1",
+    // Listed by the NVIDIA API on 2026-12-08. Free developer access is for
+    // trial and development; read NVIDIA's terms before production use.
+    model: "moonshotai/kimi-k3.1-pro",
+    tier: "strong",
+    fallbackModels: [{ model: "nvidia/nemotron-3-ultra-550b-a55b", tier: "strong" }],
+    apiKeyEnv: "NVIDIA_API_KEY",
+    rpm: 30,
+    tpm: 200_000,
+    maxInputTokens: 60_000,
+    maxOutputTokens: 8_000,
+    structured: "none",
+  },
   openrouter: {
     name: "openrouter",
     baseUrl: "https://openrouter.ai/api/v1",
-    model: "recursive/flint-v1.1:free",
+    // Listed as free by the OpenRouter API on 2026-12-08; it does not list JSON mode for this model.
+    model: "nvidia/nemotron-3-ultra-550b-a55b:free",
+    tier: "strong",
+    fallbackModels: [{ model: "recursive/flint-v1.1:free", tier: "standard" }],
     apiKeyEnv: "OPENROUTER_API_KEY",
     rpm: 15,
     tpm: 200_000,
     maxInputTokens: 60_000,
-    maxOutputTokens: 4_000,
+    maxOutputTokens: 6_000,
+    structured: "none",
+  },
+  // Paid models. Used only when budget.profile is not "free" and a spending cap is set.
+  // Prices are those the OpenRouter API listed on 2026-12-08, in dollars for 1M tokens.
+  "openrouter-paid": {
+    name: "openrouter-paid",
+    baseUrl: "https://openrouter.ai/api/v1",
+    model: "openai/gpt-oss-120b",
+    tier: "strong",
+    paid: true,
+    inputPrice: 0.09,
+    outputPrice: 0.36,
+    fallbackModels: [{ model: "deepseek/deepseek-v4-flash", tier: "standard", inputPrice: 0.09, outputPrice: 0.18 }],
+    apiKeyEnv: "OPENROUTER_API_KEY",
+    rpm: 60,
+    tpm: 1_000_000,
+    maxInputTokens: 60_000,
+    maxOutputTokens: 8_000,
     structured: "json_object",
   },
   ollama: {
@@ -150,6 +210,12 @@ export interface Config {
    * more, and 20 of 21 false claims scored 0.25 or less.
    */
   decision: { enabled: boolean; gate: number; accept: number; triage: boolean };
+  /**
+   * Spending. "free" never calls a paid model. "budget" calls one only when no
+   * free model can take a detection or verification request. "quality" calls
+   * paid models first. The caps are hard: a request that could go over is not sent.
+   */
+  budget: { profile: "free" | "budget" | "quality"; maxUsdPerReview: number; maxUsdPerPr: number };
   static: { enabled: boolean; disableRules: string[] };
   context: { enabled: boolean; maxTokens: number };
 }
@@ -201,6 +267,7 @@ export function defaultConfig(): Config {
       maxWaitSeconds: 240,
     },
     decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true },
+    budget: { profile: "free", maxUsdPerReview: 0, maxUsdPerPr: 0 },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12_000 },
   };
@@ -261,7 +328,7 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     return { ...preset };
   }
   const o = obj(raw, where);
-  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured", "reasoning_effort", "timeout_seconds"], where);
+  unknownKeys(o, ["name", "base_url", "model", "verify_model", "decision_model", "fallback_models", "tier", "paid", "input_price", "output_price", "api_key_env", "rpm", "tpm", "max_input_tokens", "max_output_tokens", "structured", "reasoning_effort", "timeout_seconds"], where);
   if (typeof o.name !== "string" || !o.name) throw new ConfigError(`${where}.name is required`);
   const preset = PROVIDER_PRESETS[o.name];
   const str = (key: string, fallback: string | undefined): string | undefined => {
@@ -289,6 +356,10 @@ function parseProvider(raw: unknown, i: number): ProviderConfig {
     verifyModel: str("verify_model", preset?.verifyModel),
     decisionModel: str("decision_model", preset?.decisionModel),
     fallbackModels: o.fallback_models === undefined ? (o.model === undefined ? preset?.fallbackModels : undefined) : strList(o, "fallback_models", where, []),
+    tier: o.tier === undefined ? (o.model === undefined ? preset?.tier : undefined) : oneOf(o, "tier", where, "standard", ["strong", "standard", "light"] as const),
+    paid: o.paid === undefined ? preset?.paid : bool(o, "paid", where, false),
+    inputPrice: o.input_price === undefined ? preset?.inputPrice : num(o, "input_price", where, 0, 0, 10_000),
+    outputPrice: o.output_price === undefined ? preset?.outputPrice : num(o, "output_price", where, 0, 0, 10_000),
     apiKeyEnv: str("api_key_env", preset?.apiKeyEnv ?? "") ?? "",
     rpm: num(o, "rpm", where, preset?.rpm ?? 10, 1, 100_000),
     tpm: num(o, "tpm", where, preset?.tpm ?? 30_000, 1_000, 1e9),
@@ -311,7 +382,7 @@ export function parseConfig(text: string | undefined): Config {
     throw new ConfigError(`invalid YAML: ${(e as Error).message.split("\n")[0]}`);
   }
   const root = obj(doc, ".micronit.yml");
-  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "static", "context"], "");
+  unknownKeys(root, ["instructions", "paths", "review", "providers", "limits", "decision", "budget", "static", "context"], "");
 
   if (root.instructions !== undefined) {
     if (typeof root.instructions !== "string") throw new ConfigError("instructions must be a string");
@@ -364,6 +435,13 @@ export function parseConfig(text: string | undefined): Config {
   cfg.decision.triage = bool(dec, "triage", "decision", true);
   cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
 
+  const bud = obj(root.budget, "budget");
+  unknownKeys(bud, ["profile", "max_usd_per_review", "max_usd_per_pr"], "budget");
+  cfg.budget.profile = oneOf(bud, "profile", "budget", "free", ["free", "budget", "quality"] as const);
+  cfg.budget.maxUsdPerReview = num(bud, "max_usd_per_review", "budget", 0, 0, 100);
+  cfg.budget.maxUsdPerPr = num(bud, "max_usd_per_pr", "budget", cfg.budget.maxUsdPerReview * 4, 0, 1000);
+  if (cfg.budget.profile !== "free" && cfg.budget.maxUsdPerReview <= 0) throw new ConfigError(`budget.profile "${cfg.budget.profile}" needs budget.max_usd_per_review`);
+
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
   cfg.static.enabled = bool(st, "enabled", "static", true);
@@ -399,7 +477,7 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
         const copy = { ...p };
         const effort = env.MICRONIT_REASONING_EFFORT;
         if (effort === "low" || effort === "medium" || effort === "high") copy.reasoningEffort = effort;
-        const model = env[`MICRONIT_${p.name.toUpperCase()}_MODEL`];
+        const model = env[`MICRONIT_${p.name.toUpperCase().replace(/-/g, "_")}_MODEL`];
         if (model) {
           copy.model = model;
           // An explicit model choice is a choice of that model, not of the preset's chain.
@@ -409,11 +487,27 @@ export function resolveProviders(cfg: Config, env: NodeJS.ProcessEnv): ProviderC
       }
     }
   }
+  // A paid model needs a profile that permits spending, a cap, and prices to count the cost with.
+  const spend = cfg.budget.profile !== "free" && cfg.budget.maxUsdPerReview > 0;
+  chosen = chosen.filter((p) => !p.paid || (spend && p.inputPrice !== undefined && p.outputPrice !== undefined));
   // Each fallback model becomes its own entry with its own rate-limit state.
   // The first model of each provider is its strongest, so all of those come first.
   const out: ProviderConfig[] = chosen.map((p) => ({ ...p, fallbackModels: undefined }));
   for (const p of chosen) {
-    for (const m of p.fallbackModels ?? []) if (m !== p.model) out.push({ ...p, name: `${p.name}:${m}`, model: m, fallbackModels: undefined, timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS) });
+    for (const raw of p.fallbackModels ?? []) {
+      const m = typeof raw === "string" ? { model: raw } : raw;
+      if (m.model === p.model) continue;
+      out.push({
+        ...p,
+        name: `${p.name}:${m.model}`,
+        model: m.model,
+        tier: m.tier ?? "standard",
+        inputPrice: m.inputPrice ?? p.inputPrice,
+        outputPrice: m.outputPrice ?? p.outputPrice,
+        fallbackModels: undefined,
+        timeoutSeconds: Math.min(p.timeoutSeconds ?? 120, FALLBACK_TIMEOUT_SECONDS),
+      });
+    }
   }
   return out;
 }

@@ -59,7 +59,7 @@ async function main(): Promise<number> {
   if (providers.length === 0) console.error("micronit: no provider key found; running deterministic checks only");
   const router = new Router(
     providers,
-    { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: cfg.limits.maxWaitSeconds },
+    { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: cfg.limits.maxWaitSeconds, maxUsd: cfg.budget.maxUsdPerReview, paidFirst: cfg.budget.profile === "quality" },
     process.env,
     { log, decision: resolveDecision(cfg, process.env) },
   );

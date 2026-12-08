@@ -241,3 +241,60 @@ test("a provider that rejects its own JSON mode gets one retry without it and is
   assert.deepEqual(bodies.map((b) => "response_format" in b), [true, false]);
   assert.equal((await r.chat(req)).provider, "p1");
 });
+
+test("each stage goes to the tier it needs, and a finding is not checked by the model that made it", async () => {
+  const f = fakeFetch(() => ({ content: "ok" }));
+  const tiers = [
+    provider({ name: "light", model: "lite", tier: "light" }),
+    provider({ name: "std-a", model: "std-a", tier: "standard" }),
+    provider({ name: "std-b", model: "std-b", tier: "standard" }),
+    provider({ name: "strong", model: "big", tier: "strong" }),
+  ];
+  const r = new Router(tiers, budget, env, { fetch: f.fetch });
+  const ask = async (stage: "detect" | "verify" | "decide", avoid?: string) => (await r.chat({ ...req, stage, avoid })).provider;
+  assert.equal(await ask("detect"), "strong");
+  assert.equal(await ask("decide"), "light");
+  assert.equal(await ask("verify"), "std-a");
+  assert.equal(await ask("verify", "std-a"), "std-b");
+  // With quality first, verification also takes the strongest model.
+  const q = new Router(tiers, { ...budget, paidFirst: true }, env, { fetch: f.fetch });
+  assert.equal((await q.chat({ ...req, stage: "verify" })).provider, "strong");
+});
+
+test("detection waits a short time for a throttled strong model instead of using a weaker one", async () => {
+  const c = clock();
+  let strongCalls = 0;
+  const f = (async (url: string | URL | Request) => {
+    if (String(url).includes("p1.") && ++strongCalls === 1) return new Response("{}", { status: 429, headers: { "retry-after": "10" } });
+    return new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+  }) as typeof fetch;
+  const r = new Router([provider({ tier: "strong" }), { ...p2, tier: "light" }], budget, env, { fetch: f, ...c });
+  assert.equal((await r.chat(req)).provider, "p1");
+  assert.ok(c.elapsed() >= 10_000 && c.elapsed() < 12_000);
+  // A simple step does not wait: it takes the light model at once.
+  assert.equal((await r.chat({ ...req, stage: "decide" })).provider, "p2");
+});
+
+test("a paid model is used only under a cap, after the free models, and never past the cap", async () => {
+  const paid = provider({ name: "paid", baseUrl: "https://p2.example/v1", apiKeyEnv: "P2_KEY", tier: "strong", paid: true, inputPrice: 1, outputPrice: 10, maxOutputTokens: 1_000 });
+  const free = provider({ tier: "standard" });
+  const reply = (cost?: number) => (async () => new Response(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1_000, completion_tokens: 500, ...(cost === undefined ? {} : { cost }) } }))) as typeof fetch;
+  // No cap: the paid model is never called, even when it is the only one.
+  await assert.rejects(new Router([paid], budget, env, { fetch: reply() }).chat(req), NoProviderAvailable);
+  // "budget": free first; the paid model only when no free model can answer.
+  const b = new Router([paid, free], { ...budget, maxUsd: 1 }, env, { fetch: reply() });
+  assert.equal((await b.chat(req)).provider, "p1");
+  assert.equal(b.costUsd, 0);
+  // "quality": the paid model first. Cost is counted from the reported tokens: 1000 in + 500 out = $0.006.
+  const q = new Router([paid, free], { ...budget, maxUsd: 0.03, paidFirst: true }, env, { fetch: reply() });
+  assert.equal((await q.chat(req)).provider, "paid");
+  assert.ok(Math.abs(q.costUsd - 0.006) < 1e-9);
+  // The worst case of one more request is about $0.02 (2 x 1000 output tokens). After the second call it no longer fits.
+  assert.equal((await q.chat(req)).provider, "paid");
+  assert.equal((await q.chat(req)).provider, "p1");
+  assert.ok(q.costUsd <= 0.03);
+  // A provider-reported cost that is higher than our count is the one that is used.
+  const r = new Router([paid], { ...budget, maxUsd: 1, paidFirst: true }, env, { fetch: reply(0.25) });
+  await r.chat(req);
+  assert.equal(r.costUsd, 0.25);
+});

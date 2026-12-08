@@ -42,6 +42,9 @@ const { values: args } = parseArgs({
     "chunk-tokens": { type: "string" },
     passes: { type: "string" },
     "no-triage": { type: "boolean", default: false },
+    /** Spending profile and the cap in US dollars for each review. Paid models need both. */
+    profile: { type: "string" },
+    "max-usd": { type: "string" },
     /** "model" asks a generative model; "decision" asks the decision model about each pair. */
     judge: { type: "string", default: "model" },
     /** Use only the providers with these names, e.g. "gemini,groq" (first models only) or "groq,groq:qwen/qwen3.8-27b". */
@@ -56,6 +59,8 @@ interface CaseResult {
   name: string;
   golden: number;
   findings: { file: string; line: number; severity: string; category: string; title: string; confidence: number; screen?: number; source: string; matched: boolean }[];
+  /** US dollars spent on paid models. */
+  costUsd?: number;
   /** The case threw before it gave a result. It counts as zero defects found. */
   failed?: string;
   /**
@@ -90,13 +95,14 @@ function config(): Config {
   if (args["chunk-tokens"]) cfg.detectChunkTokens = Number(args["chunk-tokens"]);
   if (args.passes) cfg.detectPasses = Number(args.passes);
   if (args["no-triage"]) cfg.decision.triage = false;
+  if (args.profile === "budget" || args.profile === "quality") cfg.budget = { profile: args.profile, maxUsdPerReview: Number(args["max-usd"] ?? 0), maxUsdPerPr: Number(args["max-usd"] ?? 0) };
   return cfg;
 }
 
 function newRouter(cfg: Config): Router {
   const providers = resolveProviders(cfg, process.env).filter((p) => !args.providers || args.providers.split(",").includes(p.name));
   if (providers.length === 0) throw new Error("no provider key in the environment (GEMINI_API_KEY, CEREBRAS_API_KEY, GROQ_API_KEY, OPENROUTER_API_KEY or MICRONIT_OLLAMA=1)");
-  return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900 }, process.env, {
+  return new Router(providers, { maxInputTokens: cfg.limits.maxInputTokensPerRun, maxOutputTokens: cfg.limits.maxOutputTokensPerRun, maxCalls: cfg.limits.maxCallsPerRun, maxWaitSeconds: 900, maxUsd: cfg.budget.maxUsdPerReview, paidFirst: cfg.budget.profile === "quality" }, process.env, {
     log: (m) => process.env.MICRONIT_BENCH_VERBOSE && console.error(`    ${m}`),
     decision: resolveDecision(cfg, process.env),
   });
@@ -302,7 +308,7 @@ async function runMartian(): Promise<CaseResult[]> {
 // -------------------------------------------------------------------- report
 
 function record(name: string, golden: number, findings: CaseResult["findings"], caught: number, seconds: number, router: Router, stats: { candidates: number; rejected: number; ungrounded: number; lookups: number; incomplete?: string }, dropped: CaseResult["dropped"]): CaseResult {
-  return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()] };
+  return { name, golden, findings, caught, seconds, lookups: stats.lookups, dropped, inputTokens: router.usage.inputTokens, outputTokens: router.usage.outputTokens, calls: router.usage.calls, candidates: stats.candidates, rejected: stats.rejected, ungrounded: stats.ungrounded, incomplete: stats.incomplete, providers: [...router.perProvider.keys()], costUsd: router.costUsd };
 }
 
 const partial: CaseResult[] = [];
@@ -360,7 +366,9 @@ function summarize(results: CaseResult[]) {
       const right = done.reduce((n, r) => n + r.findings.filter((f) => f.matched).length, 0);
       return { finishedRuns: done.length, knownDefects: known, detected: sum("detected"), passedGate: sum("gated"), published: sum("published"), precision: found ? right / found : null, recall: known ? sum("published") / known : null };
     })(),
-    costUsdPerPr: 0,
+    costUsdPerPr: results.length ? results.reduce((n, r) => n + (r.costUsd ?? 0), 0) / results.length : 0,
+    /** Dollars spent for each known defect that was found. Null when nothing was spent or found. */
+    costUsdPerConfirmedDefect: caught && results.some((r) => r.costUsd) ? results.reduce((n, r) => n + (r.costUsd ?? 0), 0) / caught : null,
   };
 }
 

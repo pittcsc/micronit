@@ -140,6 +140,9 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
         maxOutputTokens: cfg.limits.maxOutputTokensPerRun,
         maxCalls: cfg.limits.maxCallsPerRun,
         maxWaitSeconds: cfg.limits.maxWaitSeconds,
+        // The cap for this run is the smaller of the review cap and what the pull request has left.
+        maxUsd: Math.max(0, Math.min(cfg.budget.maxUsdPerReview, cfg.budget.maxUsdPerPr - (prev?.usd ?? 0))),
+        paidFirst: cfg.budget.profile === "quality",
       },
       o.env,
       { log, decision: remainingForPr > 0 && providers.length > 0 ? resolveDecision(cfg, o.env) : undefined },
@@ -252,6 +255,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       sha: pr.headSha,
       tokens: spent + router.usage.inputTokens + router.usage.outputTokens,
       runs: (prev?.runs ?? 0) + 1,
+      ...((prev?.usd ?? 0) + router.costUsd > 0 ? { usd: Math.round(((prev?.usd ?? 0) + router.costUsd) * 1e6) / 1e6 } : {}),
       ...(partial ? { partial, ...(since ? { base: since } : {}) } : {}),
     };
     const body = formatSummary({
@@ -261,6 +265,7 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       resolved,
       unplaced,
       overflow,
+      costUsd: router.costUsd,
       filesReviewed: result.stats.filesReviewed,
       filesSkipped: result.stats.filesSkipped,
       incomplete: result.stats.incomplete,

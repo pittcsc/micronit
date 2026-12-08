@@ -16,6 +16,8 @@ inputs:
     description: Groq key (free tier).
   openrouter-api-key:
     description: OpenRouter key (for ":free" models).
+  nvidia-api-key:
+    description: Key for NVIDIA NIM (build.nvidia.com).
   llm-api-key:
     description: Key for a custom OpenAI-compatible provider declared in .micronit.yml with api_key_env MICRONIT_LLM_API_KEY.
   sarif:

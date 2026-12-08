@@ -20,6 +20,8 @@ export interface RunState {
   /** Input plus output tokens spent on this PR across all runs. */
   tokens: number;
   runs: number;
+  /** US dollars spent on paid models for this pull request, across all runs. */
+  usd?: number;
   /** The run at `sha` did not finish. That commit can be reviewed again. */
   partial?: boolean;
   /** The last commit that a run reviewed in full. Later runs review what changed since it. */
@@ -118,7 +120,8 @@ export function readState(body: string): RunState | undefined {
     if (typeof s.sha !== "string" || !/^[0-9a-f]{40}$/.test(s.sha)) return undefined;
     const base = typeof s.base === "string" && /^[0-9a-f]{40}$/.test(s.base) ? s.base : undefined;
     // State written before `partial` existed marks a full review.
-    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...(s.partial === true ? { partial: true, ...(base ? { base } : {}) } : { base: s.sha }) };
+    const usd = Number(s.usd) > 0 ? { usd: Number(s.usd) } : {};
+    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...usd, ...(s.partial === true ? { partial: true, ...(base ? { base } : {}) } : { base: s.sha }) };
   } catch {
     return undefined;
   }
@@ -133,6 +136,8 @@ export interface SummaryInput {
   unplaced: Finding[];
   /** Verified findings beyond the comment cap. */
   overflow: Finding[];
+  /** US dollars this run spent on paid models. */
+  costUsd?: number;
   filesReviewed: number;
   filesSkipped: string[];
   incomplete?: string;
@@ -164,7 +169,7 @@ export function formatSummary(i: SummaryInput): string {
   const tokens = i.usage.inputTokens + i.usage.outputTokens;
   lines.push(
     "",
-    `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} · ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} · ${tokens.toLocaleString("en-US")} tokens${i.providers.length ? ` · ${i.providers.join(", ")}` : ""}</sub>`,
+    `<sub>${i.filesReviewed} file${i.filesReviewed === 1 ? "" : "s"} · ${i.usage.calls} model call${i.usage.calls === 1 ? "" : "s"} · ${tokens.toLocaleString("en-US")} tokens${i.costUsd ? ` · $${i.costUsd.toFixed(4)} paid` : ""}${i.providers.length ? ` · ${i.providers.join(", ")}` : ""}</sub>`,
     `<!-- micronit:summary v1 ${Buffer.from(JSON.stringify(i.state)).toString("base64")} -->`,
   );
   return lines.join("\n");
