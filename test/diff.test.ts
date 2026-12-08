@@ -67,3 +67,18 @@ test("matches real git output, including quoted paths", async () => {
   assert.deepEqual(files.map((f) => f.path).sort(), ["a b.txt", "café.txt"]);
   assert.deepEqual([...addedLines(files.find((f) => f.path === "a b.txt")!)], [3, 4]);
 });
+
+test("a large file diff is divided into pieces that together hold every line once", async () => {
+  const { splitFile, renderFileDiff, estimateTokens } = await import("../src/diff.ts");
+  const body = Array.from({ length: 400 }, (_, i) => `+  const value_${i} = compute(${i});`).join("\n");
+  const diff = `diff --git a/big.ts b/big.ts\nnew file mode 100644\n--- /dev/null\n+++ b/big.ts\n@@ -0,0 +1,400 @@\n${body}\n`;
+  const file = parseDiff(diff)[0]!;
+  const pieces = splitFile(file, 800);
+  assert.ok(pieces.length >= 4);
+  for (const p of pieces) assert.ok(estimateTokens(renderFileDiff(p)) <= 800);
+  const lines = pieces.flatMap((p) => p.hunks.flatMap((h) => h.lines.map((l) => l.newLine)));
+  assert.deepEqual(lines, Array.from({ length: 400 }, (_, i) => i + 1));
+  assert.equal(pieces.reduce((n, p) => n + p.additions, 0), 400);
+  // A small file stays in one piece, unchanged.
+  assert.deepEqual(splitFile(file, 100_000), [file]);
+});

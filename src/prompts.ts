@@ -154,6 +154,7 @@ Respond with a single JSON object and nothing else:
 Rules for the fields:
 - start_line and end_line must be line numbers shown in the diff for that file, on or next to the defective added code.
 - quote must be copied character for character from a numbered line in the diff.
+- Removed lines ("-") matter as much as added lines: a removed check, lock, validation or await is a defect if nothing replaces it. Removed lines have no number, so for such a defect give the nearest numbered line and quote that line.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
 - At most 8 findings, most important first. If there are none, return {"findings":[]}.

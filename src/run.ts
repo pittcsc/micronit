@@ -94,10 +94,13 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
   const [self, issueComments] = await Promise.all([gh.viewer(), gh.listIssueComments(pr.number)]);
   const summary = issueComments.filter((c) => c.author === self).find((c) => readState(c.body));
   const prev = summary ? readState(summary.body) : undefined;
-  if (prev?.sha === pr.headSha && !o.force) return none(`commit ${pr.headSha.slice(0, 7)} was already reviewed`);
+  // A run that did not finish does not count: the same commit is reviewed again.
+  if (prev?.sha === pr.headSha && !prev.partial && !o.force) return none(`commit ${pr.headSha.slice(0, 7)} was already reviewed`);
 
   const mergeBase = await gh.mergeBase(pr.baseSha, pr.headSha);
-  const wanted = [pr.headSha, mergeBase, pr.baseSha, ...(prev ? [prev.sha] : [])];
+  // Only what changed since the last complete review can be left out of this one.
+  const since = prev?.base;
+  const wanted = [pr.headSha, mergeBase, pr.baseSha, ...(since ? [since] : [])];
   const { repo, dir, missing } = await (o.fetchCommits ?? fetchCommits)(o.serverUrl, `${gh.owner}/${gh.repo}`, o.token, [...new Set(wanted)]);
   try {
     if (missing.includes(pr.headSha) || missing.includes(mergeBase)) throw new Error("could not fetch the pull request commits");
@@ -122,9 +125,9 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
 
     // Incremental: after the first review, only files touched since then are searched again.
     let focus: Set<string> | undefined;
-    if (prev && !missing.includes(prev.sha)) {
-      focus = new Set((await repo.changedPaths(prev.sha, pr.headSha)).filter((p) => byPath.has(p)));
-      log(`incremental review: ${focus.size} file(s) changed since ${prev.sha.slice(0, 7)}`);
+    if (since && since !== pr.headSha && !missing.includes(since)) {
+      focus = new Set((await repo.changedPaths(since, pr.headSha)).filter((p) => byPath.has(p)));
+      log(`incremental review: ${focus.size} file(s) changed since ${since.slice(0, 7)}`);
     }
 
     const spent = prev?.tokens ?? 0;
@@ -244,7 +247,13 @@ export async function runOnPullRequest(o: RunOptions): Promise<RunOutcome> {
       if (w) overview = formatWalkthrough({ files: cfg.summary ? w.files : [], diagram: cfg.diagram ? w.diagram : undefined });
     }
 
-    const state: RunState = { sha: pr.headSha, tokens: spent + router.usage.inputTokens + router.usage.outputTokens, runs: (prev?.runs ?? 0) + 1 };
+    const partial = !!result.stats.incomplete;
+    const state: RunState = {
+      sha: pr.headSha,
+      tokens: spent + router.usage.inputTokens + router.usage.outputTokens,
+      runs: (prev?.runs ?? 0) + 1,
+      ...(partial ? { partial, ...(since ? { base: since } : {}) } : {}),
+    };
     const body = formatSummary({
       state,
       posted,

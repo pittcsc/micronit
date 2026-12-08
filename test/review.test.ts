@@ -289,3 +289,37 @@ test("the same mistake at several places in a file becomes one comment that name
   assert.match(out[0]!.body, /also at lines 40, 70\./);
   assert.equal(out[1]!.body, "b");
 });
+
+test("a change that only removes lines is sent to detection, and its finding anchors to a kept line", async () => {
+  const head = { "src/orders.ts": BASE["src/orders.ts"]!.replace(/\n[^\n]*requireRole\([^\n]*/, "") };
+  assert.notEqual(head["src/orders.ts"], BASE["src/orders.ts"]);
+  const { repo, files, headRef } = await setup(head);
+  assert.deepEqual([files[0]!.additions, files[0]!.deletions], [0, 1]);
+  const kept = files[0]!.hunks[0]!.lines.find((l) => l.kind === "ctx" && l.text.trim().length > 12)!;
+  const f = fakeFetch((c) => ({
+    content: isVerify(c) ? verdict("confirmed", 0.9, kept.text) : JSON.stringify({ findings: [candidate({ start_line: kept.newLine, end_line: kept.newLine, quote: kept.text.trim(), title: "The role check was removed from listOrders" })] }),
+  }));
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: router(f.fetch) });
+  assert.match(f.calls[0]!.body.messages[1]!.content, /      - [^\n]*requireRole/);
+  assert.deepEqual(res.findings.map((x) => x.line), [kept.newLine]);
+});
+
+test("a diff larger than one request is reviewed in parts, and an unusable reply leaves its part unreviewed", async () => {
+  const big = Array.from({ length: 500 }, (_, i) => `export const value_${i} = compute(${i}, "padding to make the line longer");`).join("\n");
+  const { repo, files, headRef } = await setup({ ...HEAD, "src/big.ts": big });
+  const cfg = { ...defaultConfig(), detectChunkTokens: 4_000, context: { ...defaultConfig().context, enabled: false } };
+  const ok = fakeFetch(() => ({ content: '{"findings":[]}' }));
+  const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: router(ok.fetch, { maxCalls: 60 }) });
+  const sent = ok.calls.map((c) => c.body.messages[1]!.content).join("\n");
+  for (const i of [0, 137, 499]) assert.ok(sent.includes(`value_${i} =`), `line ${i} was sent`);
+  assert.match(sent, /big\.ts \(new file\) \(part 2 of \d+\)/);
+  assert.ok(res.stats.parts > 3);
+  assert.deepEqual([res.stats.partsReviewed, res.stats.filesSkipped, res.stats.incomplete], [res.stats.parts, [], undefined]);
+
+  const bad = fakeFetch((_c, n) => ({ content: n === 2 ? "I could not find anything wrong." : '{"findings":[]}' }));
+  const res2 = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: router(bad.fetch, { maxCalls: 60 }) });
+  assert.equal(res2.stats.unusableReplies, 1);
+  assert.ok(res2.stats.partsReviewed < res2.stats.parts);
+  assert.match(res2.stats.incomplete ?? "", /no usable answer/);
+  assert.equal(res2.stats.filesSkipped.length, 1);
+});

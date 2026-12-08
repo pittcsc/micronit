@@ -149,6 +149,57 @@ export function renderFileDiff(file: DiffFile): string {
   return out.join("\n");
 }
 
+/**
+ * Divides a file's diff into pieces of at most `maxTokens` each, so that a large
+ * diff is reviewed in full instead of being cut off. Hunks stay whole when they
+ * fit; a hunk that is too large is divided between lines. Every line of the
+ * diff is in exactly one piece.
+ */
+export function splitFile(file: DiffFile, maxTokens: number): DiffFile[] {
+  const cost = (h: Hunk): number => estimateTokens(renderFileDiff({ ...file, hunks: [h] }));
+  const hunks: Hunk[] = [];
+  for (const h of file.hunks) {
+    if (cost(h) <= maxTokens) {
+      hunks.push(h);
+      continue;
+    }
+    let lines: DiffLine[] = [];
+    let chars = 0;
+    const flush = (): void => {
+      if (lines.length === 0) return;
+      const first = lines.find((l) => l.newLine !== undefined)?.newLine ?? h.newStart;
+      hunks.push({ ...h, newStart: first, newLines: lines.filter((l) => l.newLine !== undefined).length, oldLines: lines.filter((l) => l.kind !== "add").length, lines });
+      lines = [];
+      chars = 0;
+    };
+    for (const l of h.lines) {
+      // 9 characters of line number and marker are added when the line is rendered.
+      if (lines.length > 0 && (chars + l.text.length + 9) / 3.6 > maxTokens - 20) flush();
+      lines.push(l);
+      chars += l.text.length + 9;
+    }
+    flush();
+  }
+  const pieces: DiffFile[] = [];
+  let cur: Hunk[] = [];
+  let curTokens = 0;
+  const close = (): void => {
+    if (cur.length === 0) return;
+    const all = cur.flatMap((h) => h.lines);
+    pieces.push({ ...file, hunks: cur, additions: all.filter((l) => l.kind === "add").length, deletions: all.filter((l) => l.kind === "del").length });
+    cur = [];
+    curTokens = 0;
+  };
+  for (const h of hunks) {
+    const t = cost(h);
+    if (cur.length > 0 && curTokens + t > maxTokens) close();
+    cur.push(h);
+    curTokens += t;
+  }
+  close();
+  return pieces;
+}
+
 /** Rough token estimate. Code averages a little under 4 characters per token. */
 export function estimateTokens(text: string): number {
   return Math.ceil(text.length / 3.6);

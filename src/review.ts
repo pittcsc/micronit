@@ -1,6 +1,6 @@
 import type { Config } from "./config.ts";
 import { ContextRetriever, renderSnippets } from "./context.ts";
-import { addedLines, commentableLines, estimateTokens, renderFileDiff } from "./diff.ts";
+import { addedLines, commentableLines, estimateTokens, renderFileDiff, splitFile } from "./diff.ts";
 import type { Repo } from "./git.ts";
 import { BudgetExceeded, NoProviderAvailable, extractJson, type Router } from "./llm.ts";
 import { DETECT_SCHEMA, Fence, VERIFY_SCHEMA, detectMessages, lookupResultMessage, recheckMessages, redactSecrets, safePath, verifyMessages } from "./prompts.ts";
@@ -35,6 +35,11 @@ export interface ReviewStats {
   decisionOnly: number;
   /** Candidates that no model could check; they are not published. */
   unverified: number;
+  /** Pieces the diff was divided into for detection, and how many got a usable answer. */
+  parts: number;
+  partsReviewed: number;
+  /** Detection replies that were not usable JSON. */
+  unusableReplies: number;
   /** Second detection requests made because the classifier was nearly sure and the first found nothing. */
   triageRetries: number;
   /** Candidates dropped by the decision-model pre-screen. */
@@ -308,9 +313,10 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
 
-  let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
+  // A change that only removes lines is reviewed too: the removed line can be a safeguard.
+  let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions + f.deletions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus!.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
   if (targets.length > cfg.limits.maxFiles) {
@@ -340,6 +346,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     // defects (measured: 18 candidates for 50 pull requests). Smaller requests find more.
     const chunkBudget = Math.max(1_500, Math.min(window, cfg.detectChunkTokens) - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
     interface Part {
+      id: number;
       file: DiffFile;
       diff: string;
       context: string;
@@ -347,20 +354,26 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     }
     const parts: Part[] = [];
     for (const file of targets) {
-      const rendered = clip(redactSecrets(renderFileDiff(file)), Math.floor(chunkBudget * 0.7));
-      const diffTokens = estimateTokens(rendered.text);
-      let context = "";
-      if (cfg.context.enabled) {
-        const allowance = Math.min(cfg.context.maxTokens, Math.floor(chunkBudget * 0.45), Math.max(500, diffTokens * 2), chunkBudget - diffTokens - 100);
-        try {
-          context = redactSecrets(renderSnippets(await retriever.forFile(file, input.files, allowance)));
-        } catch (e) {
-          // Context is an aid; a retrieval failure must not stop the review.
-          log(`context retrieval failed for ${file.path}: ${(e as Error).message}`);
+      // A file whose diff is larger than one request is divided, never cut off.
+      const pieces = splitFile(file, Math.floor(chunkBudget * 0.6));
+      for (const [n, piece] of pieces.entries()) {
+        const diff = redactSecrets(renderFileDiff(piece));
+        const diffTokens = estimateTokens(diff);
+        let context = "";
+        if (cfg.context.enabled) {
+          const allowance = Math.min(cfg.context.maxTokens, Math.floor(chunkBudget * 0.45), Math.max(500, diffTokens * 2), chunkBudget - diffTokens - 100);
+          try {
+            if (allowance > 200) context = redactSecrets(renderSnippets(await retriever.forFile(piece, input.files, allowance)));
+          } catch (e) {
+            // Context is an aid; a retrieval failure must not stop the review.
+            log(`context retrieval failed for ${file.path}: ${(e as Error).message}`);
+          }
         }
+        const label = `${file.status === "added" ? " (new file)" : ""}${pieces.length > 1 ? ` (part ${n + 1} of ${pieces.length})` : ""}`;
+        parts.push({ id: parts.length, file, diff: `### File: ${safePath(file.path)}${label}\n${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
       }
-      parts.push({ file, diff: `### File: ${safePath(file.path)}${file.status === "added" ? " (new file)" : ""}\n${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
     }
+    stats.parts = parts.length;
 
     const chunks: Part[][] = [];
     let cur: Part[] = [];
@@ -378,7 +391,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
     stats.chunks = chunks.length;
 
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
-    const reviewed = new Set<string>();
+    const reviewed = new Set<number>();
     let triageTokens = 0;
     await pool(jobs, 3, async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
@@ -413,7 +426,12 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
         const parsed = extractJson(res.text) as { findings?: unknown } | undefined;
         const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
-        if (!parsed) log(`chunk ${idx + 1}: reply was not JSON; ignored`);
+        if (!parsed || !Array.isArray(parsed.findings)) {
+          // No usable answer is not the same as "no defects": these parts stay unreviewed.
+          stats.unusableReplies++;
+          log(`chunk ${idx + 1}: reply was not usable JSON`);
+          continue;
+        }
         for (const raw of list) {
           const f = validateCandidate(raw as RawCandidate, byPath, cfg);
           // A candidate for a file outside this chunk was not derived from its diff.
@@ -424,15 +442,18 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           }
         }
         if (lensIndex === -1) stats.triageRetries++;
-        for (const p of chunk) reviewed.add(p.file.path);
+        for (const p of chunk) reviewed.add(p.id);
         log(`chunk ${idx + 1}/${chunks.length} pass ${lensIndex === -1 ? "focused" : lens + 1} (${res.provider}): ${list.length} raw candidates${ranked[0] ? `, classifier ${ranked[0][0]} ${ranked[0][1].toFixed(2)}` : ""}`);
         }
       } catch (e) {
         if (!stop(e)) throw e;
       }
     });
-    stats.filesReviewed = reviewed.size;
-    stats.filesSkipped.push(...chunks.flat().map((p) => p.file.path).filter((p) => !reviewed.has(p)));
+    stats.partsReviewed = reviewed.size;
+    const missed = new Set(parts.filter((p) => !reviewed.has(p.id)).map((p) => p.file.path));
+    stats.filesReviewed = new Set(parts.map((p) => p.file.path)).size - missed.size;
+    stats.filesSkipped.push(...missed);
+    if (missed.size > 0) stats.incomplete ??= `${parts.length - reviewed.size} of ${parts.length} parts of the diff got no usable answer from a model`;
   } else if (targets.length > 0) {
     stats.incomplete = "no LLM provider is configured; only deterministic checks ran";
   }

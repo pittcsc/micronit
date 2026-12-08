@@ -20,6 +20,10 @@ export interface RunState {
   /** Input plus output tokens spent on this PR across all runs. */
   tokens: number;
   runs: number;
+  /** The run at `sha` did not finish. That commit can be reviewed again. */
+  partial?: boolean;
+  /** The last commit that a run reviewed in full. Later runs review what changed since it. */
+  base?: string;
 }
 
 /**
@@ -112,7 +116,9 @@ export function readState(body: string): RunState | undefined {
   try {
     const s = JSON.parse(Buffer.from(m[1]!, "base64").toString("utf8")) as Partial<RunState>;
     if (typeof s.sha !== "string" || !/^[0-9a-f]{40}$/.test(s.sha)) return undefined;
-    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0 };
+    const base = typeof s.base === "string" && /^[0-9a-f]{40}$/.test(s.base) ? s.base : undefined;
+    // State written before `partial` existed marks a full review.
+    return { sha: s.sha, tokens: Number(s.tokens) || 0, runs: Number(s.runs) || 0, ...(s.partial === true ? { partial: true, ...(base ? { base } : {}) } : { base: s.sha }) };
   } catch {
     return undefined;
   }

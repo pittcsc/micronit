@@ -7840,6 +7840,49 @@ function renderFileDiff(file) {
   }
   return out.join("\n");
 }
+function splitFile(file, maxTokens) {
+  const cost = (h) => estimateTokens(renderFileDiff({ ...file, hunks: [h] }));
+  const hunks = [];
+  for (const h of file.hunks) {
+    if (cost(h) <= maxTokens) {
+      hunks.push(h);
+      continue;
+    }
+    let lines = [];
+    let chars = 0;
+    const flush = () => {
+      if (lines.length === 0) return;
+      const first = lines.find((l) => l.newLine !== void 0)?.newLine ?? h.newStart;
+      hunks.push({ ...h, newStart: first, newLines: lines.filter((l) => l.newLine !== void 0).length, oldLines: lines.filter((l) => l.kind !== "add").length, lines });
+      lines = [];
+      chars = 0;
+    };
+    for (const l of h.lines) {
+      if (lines.length > 0 && (chars + l.text.length + 9) / 3.6 > maxTokens - 20) flush();
+      lines.push(l);
+      chars += l.text.length + 9;
+    }
+    flush();
+  }
+  const pieces = [];
+  let cur = [];
+  let curTokens = 0;
+  const close = () => {
+    if (cur.length === 0) return;
+    const all = cur.flatMap((h) => h.lines);
+    pieces.push({ ...file, hunks: cur, additions: all.filter((l) => l.kind === "add").length, deletions: all.filter((l) => l.kind === "del").length });
+    cur = [];
+    curTokens = 0;
+  };
+  for (const h of hunks) {
+    const t = cost(h);
+    if (cur.length > 0 && curTokens + t > maxTokens) close();
+    cur.push(h);
+    curTokens += t;
+  }
+  close();
+  return pieces;
+}
 function estimateTokens(text) {
   return Math.ceil(text.length / 3.6);
 }
@@ -9002,6 +9045,7 @@ Respond with a single JSON object and nothing else:
 Rules for the fields:
 - start_line and end_line must be line numbers shown in the diff for that file, on or next to the defective added code.
 - quote must be copied character for character from a numbered line in the diff.
+- Removed lines ("-") matter as much as added lines: a removed check, lock, validation or await is a defect if nothing replaces it. Removed lines have no number, so for such a defect give the nearest numbered line and quote that line.
 - suggestion: only when the fix is a few lines and you are certain; it replaces exactly lines start_line..end_line and must keep their indentation. Otherwise null.
 - severity: critical = exploitable security hole or data loss; high = wrong behaviour in a common path; medium = wrong behaviour in a realistic edge case; low = minor.
 - At most 8 findings, most important first. If there are none, return {"findings":[]}.
@@ -9293,8 +9337,8 @@ async function review(input) {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
-  let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
+  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, parts: 0, partsReviewed: 0, unusableReplies: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions + f.deletions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
   if (targets.length > cfg.limits.maxFiles) {
@@ -9318,20 +9362,25 @@ async function review(input) {
     const chunkBudget = Math.max(1500, Math.min(window, cfg.detectChunkTokens) - SYSTEM_OVERHEAD_TOKENS - estimateTokens(cfg.instructions) - 900);
     const parts = [];
     for (const file of targets) {
-      const rendered = clip(redactSecrets(renderFileDiff(file)), Math.floor(chunkBudget * 0.7));
-      const diffTokens = estimateTokens(rendered.text);
-      let context = "";
-      if (cfg.context.enabled) {
-        const allowance = Math.min(cfg.context.maxTokens, Math.floor(chunkBudget * 0.45), Math.max(500, diffTokens * 2), chunkBudget - diffTokens - 100);
-        try {
-          context = redactSecrets(renderSnippets(await retriever.forFile(file, input.files, allowance)));
-        } catch (e) {
-          log(`context retrieval failed for ${file.path}: ${e.message}`);
+      const pieces = splitFile(file, Math.floor(chunkBudget * 0.6));
+      for (const [n, piece] of pieces.entries()) {
+        const diff = redactSecrets(renderFileDiff(piece));
+        const diffTokens = estimateTokens(diff);
+        let context = "";
+        if (cfg.context.enabled) {
+          const allowance = Math.min(cfg.context.maxTokens, Math.floor(chunkBudget * 0.45), Math.max(500, diffTokens * 2), chunkBudget - diffTokens - 100);
+          try {
+            if (allowance > 200) context = redactSecrets(renderSnippets(await retriever.forFile(piece, input.files, allowance)));
+          } catch (e) {
+            log(`context retrieval failed for ${file.path}: ${e.message}`);
+          }
         }
+        const label = `${file.status === "added" ? " (new file)" : ""}${pieces.length > 1 ? ` (part ${n + 1} of ${pieces.length})` : ""}`;
+        parts.push({ id: parts.length, file, diff: `### File: ${safePath(file.path)}${label}
+${diff}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
       }
-      parts.push({ file, diff: `### File: ${safePath(file.path)}${file.status === "added" ? " (new file)" : ""}
-${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 });
     }
+    stats.parts = parts.length;
     const chunks = [];
     let cur = [];
     let curTokens = 0;
@@ -9381,7 +9430,11 @@ ${diffText}`, TRIAGE_QUESTIONS);
           const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
           const parsed = extractJson(res.text);
           const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
-          if (!parsed) log(`chunk ${idx + 1}: reply was not JSON; ignored`);
+          if (!parsed || !Array.isArray(parsed.findings)) {
+            stats.unusableReplies++;
+            log(`chunk ${idx + 1}: reply was not usable JSON`);
+            continue;
+          }
           for (const raw of list) {
             const f = validateCandidate(raw, byPath, cfg);
             if (f === "ungrounded") stats.ungrounded++;
@@ -9391,15 +9444,18 @@ ${diffText}`, TRIAGE_QUESTIONS);
             }
           }
           if (lensIndex === -1) stats.triageRetries++;
-          for (const p of chunk) reviewed.add(p.file.path);
+          for (const p of chunk) reviewed.add(p.id);
           log(`chunk ${idx + 1}/${chunks.length} pass ${lensIndex === -1 ? "focused" : lens + 1} (${res.provider}): ${list.length} raw candidates${ranked[0] ? `, classifier ${ranked[0][0]} ${ranked[0][1].toFixed(2)}` : ""}`);
         }
       } catch (e) {
         if (!stop(e)) throw e;
       }
     });
-    stats.filesReviewed = reviewed.size;
-    stats.filesSkipped.push(...chunks.flat().map((p) => p.file.path).filter((p) => !reviewed.has(p)));
+    stats.partsReviewed = reviewed.size;
+    const missed = new Set(parts.filter((p) => !reviewed.has(p.id)).map((p) => p.file.path));
+    stats.filesReviewed = new Set(parts.map((p) => p.file.path)).size - missed.size;
+    stats.filesSkipped.push(...missed);
+    if (missed.size > 0) stats.incomplete ??= `${parts.length - reviewed.size} of ${parts.length} parts of the diff got no usable answer from a model`;
   } else if (targets.length > 0) {
     stats.incomplete = "no LLM provider is configured; only deterministic checks ran";
   }

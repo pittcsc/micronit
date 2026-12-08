@@ -253,3 +253,18 @@ test("without permission to resolve, the thread is closed by one reply and never
   assert.match(w.state.issueComments[0]!.body, /No findings|No new findings at/);
   assert.ok(!/still open/.test(w.state.issueComments[0]!.body));
 });
+
+test("a run that did not finish is repeated on the same commit, and does not narrow the next review", async () => {
+  const base = { ...BASE, ".micronit.yml": "limits:\n  max_calls_per_run: 1\n" };
+  const { dir, shas } = makeRepo([base, V1]);
+  const w = world({ dir, base: shas[0]!, head: shas[1]!, llm: llm(false) });
+  const first = await w.run();
+  assert.equal(first.status, "reviewed");
+  const s = readState(w.state.issueComments[0]!.body)!;
+  assert.deepEqual([s.sha, s.partial, s.base], [shas[1], true, undefined]);
+  assert.match(w.state.issueComments[0]!.body, /Review is partial/);
+  const calls = w.state.llmCalls;
+  const again = await w.run();
+  assert.equal(again.status, "reviewed");
+  assert.ok(w.state.llmCalls > calls);
+});

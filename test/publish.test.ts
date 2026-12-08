@@ -57,7 +57,12 @@ test("duplicates are dropped; other people's markers are ignored", () => {
 test("summary state round-trips and rejects malformed markers", () => {
   const state = { sha: "a".repeat(40), tokens: 1234, runs: 2 };
   const body = formatSummary({ state, posted: 2, openEarlier: 1, resolved: 1, unplaced: [], overflow: [finding()], filesReviewed: 3, filesSkipped: ["big.ts"], incomplete: "budget reached", usage: { inputTokens: 1000, outputTokens: 234, calls: 4 }, providers: ["groq"], incremental: true });
-  assert.deepEqual(readState(body), state);
+  // A finished run is the base for the next incremental review.
+  assert.deepEqual(readState(body), { ...state, base: state.sha });
+  // An unfinished run keeps the last finished one as base, or none.
+  const partial = (st: object) => readState(formatSummary({ state: st as typeof state, posted: 0, openEarlier: 0, resolved: 0, unplaced: [], overflow: [], filesReviewed: 0, filesSkipped: [], usage: { inputTokens: 0, outputTokens: 0, calls: 0 }, providers: [], incremental: false }));
+  assert.deepEqual(partial({ ...state, partial: true, base: "b".repeat(40) }), { ...state, partial: true, base: "b".repeat(40) });
+  assert.deepEqual(partial({ ...state, partial: true }), { ...state, partial: true });
   assert.match(body, /2 new findings/);
   assert.match(body, /Review is partial/);
   assert.equal(readState("<!-- micronit:summary v1 bm90IGpzb24= -->"), undefined);
