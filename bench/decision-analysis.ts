@@ -202,6 +202,16 @@ say("\n## 8. Generative requests, if each part that is sent on costs one request
 say("\n| Threshold | Generative requests | Saved | Decision requests | Recall of located |\n|---|---|---|---|---|");
 for (const t of [0.1, 0.15, 0.2, 0.3, 0.5]) { const a = atThreshold(prs, t, either); say(`| ${t} | ${a.sentParts} | ${pct(1 - a.sentParts / parts.length)} | ${parts.length} | ${pct(a.recallLocated)} |`); }
 
+// The frozen configuration ranks by the four general questions only: give its paired differences too.
+say("\n## 9. Difference in recall, decision (4 general questions) minus each baseline");
+say(`\n| Baseline | ${budgets.map((b) => pct(b)).join(" | ")} |\n|---|${budgets.map(() => "---").join("|")}|`);
+for (const base of ["random", "diff size (largest first)", "diff size (smallest first)", "static: number of risk patterns"]) {
+  say(`| ${base} | ${budgets.map((b) => { const c = bootstrap((l, r) => { const a = recallAt(l, rankers["decision: 4 general"]!, b, r); const z = recallAt(l, rankers[base]!, b, r); return (a.kept - z.kept) / Math.max(1, a.located); }, 1000); return `${(c[0] * 100).toFixed(0)} to ${(c[1] * 100).toFixed(0)} pts`; }).join(" | ")} |`);
+}
+const general4 = (p: Part): number => p.general;
+say("\n| Threshold (4 general) | Parts sent on | Generative tokens not sent | Recall of located |\n|---|---|---|---|");
+for (const t of [0.15, 0.2]) { const a = atThreshold(prs, t, general4); say(`| ${t} | ${a.sentParts}/${parts.length} | ${pct(a.saved)} | ${pct(a.recallLocated)} ${ci(bootstrap((l) => atThreshold(l, t, general4).recallLocated))} |`); }
+
 const out = process.argv.includes("--out") ? process.argv[process.argv.indexOf("--out") + 1]! : undefined;
 if (out) writeFileSync(out, `${lines.join("\n")}\n`);
 console.log(lines.join("\n"));

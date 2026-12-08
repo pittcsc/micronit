@@ -160,7 +160,40 @@ These choices come from the development split only. They were written here befor
 - Thresholds to report for the skip experiment: 0.15 and 0.2.
 - The held-out split is measured one time with these choices. No choice changes after that because of its result.
 
-Not done yet: the held-out measurement, and the generative comparison (recall mode, two passes) on the development pull requests.
+### Held-out result (measured one time, 2026-12-08)
+
+13 pull requests, 217 parts, 129,017 diff tokens, 53 known defects, 52 located. Same method as the development split. The labels come from the decision model and were not checked by a second model on this split.
+
+Recall of located defects when the generative model can read a fixed share of the tokens of each pull request:
+
+| Parts ranked by | 10% | 20% | 30% | 50% | 80% |
+|---|---|---|---|---|---|
+| Decision: 4 general questions (frozen) | 48% | 60% | 73% [57, 87] | 88% | 96% |
+| Static: number of risk patterns | 35% | 42% | 54% [38, 69] | 69% | 88% |
+| Smallest part first | 13% | 29% | 40% [25, 55] | 62% | 87% |
+| Largest part first | 27% | 31% | 35% [21, 51] | 56% | 79% |
+| Random | 17% | 27% | 36% [21, 54] | 56% | 87% |
+
+Primary comparison, at a 30% budget (difference in recall, 95% interval):
+
+- Against random selection: 15 to 57 points. The advantage is confirmed.
+- Against the static risk-pattern count: -2 to 42 points. The interval includes 0. On 13 pull requests the advantage over static patterns is not confirmed. On the development split the same difference was 3 to 24 points.
+- Against smallest-first and largest-first: 12 to 52 points and 19 to 59 points.
+
+Skip by threshold, with the frozen score (four general questions):
+
+| Threshold | Split | Generative tokens not sent | Recall of located defects |
+|---|---|---|---|
+| 0.15 | development | 35% | 87% [79, 94] |
+| 0.15 | held-out | 45% | 87% [73, 96] |
+| 0.2 | development | 48% | 83% [73, 91] |
+| 0.2 | held-out | 58% | 81% [65, 93] |
+
+The development table above (97% at 0.15) used the highest of the general and specific questions. With the frozen four-question score, a threshold of 0.15 loses about 13% of the located defects on the two splits. Thus a skip threshold is not a default.
+
+Conclusion for this step: the decision score is a better order for a limited generative budget than random selection or part size, on data that was not used for the choices. It is not shown to be better than a count of static risk patterns on the held-out data, and it is not safe as a filter.
+
+Not done yet: the generative comparison (recall mode, two passes) on the development pull requests.
 
 ## What the results changed
 
