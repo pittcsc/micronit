@@ -128,7 +128,7 @@ An unknown key is an error. Thus, a spelling error does not go unseen.
 | Gemini | `GEMINI_API_KEY` | `gemini-4-hydrogen` | The free tier permits 20 requests each day for each strong model. Micronit then uses the subsequent model in its list: `gemini-3.8-flash`, `gemini-3.6-flash`, `gemini-3.5-flash-lite`, `gemini-3.1-flash-lite`. Google can use free-tier data to improve its products. Use a different provider for private code. |
 | Cerebras | `CEREBRAS_API_KEY` | `gpt-oss-120b` | The free tier permits 5 requests each minute. |
 | Groq | `GROQ_API_KEY` | `openai/gpt-oss-120b` | The free tier permits 8,000 tokens each minute and a limited number of tokens each day for each model. Micronit sends small parts of the diff. When the daily limit of a model is used, Micronit uses `qwen/qwen3.8-27b` and then `openai/gpt-oss-20b`. |
-| NVIDIA NIM | `NVIDIA_API_KEY` | `moonshotai/kimi-k3.1-pro` | Then `nvidia/nemotron-3-ultra-550b-a55b`. NVIDIA gives free access for development and tests. Read the NVIDIA terms before you use it for production. The limits are not measured yet. |
+| NVIDIA NIM | `NVIDIA_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b` | Then `moonshotai/kimi-k3.1-pro`, which is slower and fails more frequently. NVIDIA gives free access for development and tests. Read the NVIDIA terms before you use it for production. The limits are not measured yet. |
 | OpenRouter | `OPENROUTER_API_KEY` | `nvidia/nemotron-3-ultra-550b-a55b:free` | Then `recursive/flint-v1.1:free`. The free tier permits 50 requests each day. Free models can keep your prompts for training. The quality is not measured yet. |
 | Ollama | None. Set `MICRONIT_OLLAMA=1`. | `qwen2.5-coder:7b` | For self-hosted runners and local use. In the benchmark, an 8B model found the defects in small test pull requests but found none in 10 real pull requests. Use a larger model. |
 | Custom | Your selection | Your selection | Any endpoint that is compatible with the OpenAI chat API. Set it in `.micronit.yml`. |
@@ -181,6 +181,10 @@ With a Gemini key, Micronit uses the Gemini Decisions API (`gemini-decision-1`) 
 - Did the new commit correct this earlier finding?
 
 If no generative model is available, Micronit posts only the findings that have a probability of `decision.accept` (default 0.9) or more. The summary says that the full check did not occur.
+
+`decision.skip_below` (default 0, which is off) is for experiments. If the highest probability for a part of the diff is less than this value, Micronit does not send that part to a model. On real pull requests, a value of 0.15 kept 97% of the known defects and a value of 0.2 kept 90%. See [docs/BENCHMARK.md](docs/BENCHMARK.md).
+
+A model reply is an answer only if it has a `findings` list. An empty list means "no defect". For all other replies (`{}`, no text, text that is not JSON), Micronit asks one more time. If the second reply is also incorrect, the summary says that this part of the diff has no review.
 
 Without a Gemini key, Micronit does these steps with the usual model. Set `decision.enabled: false` to stop the use of the decision model.
 

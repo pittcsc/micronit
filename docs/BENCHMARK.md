@@ -28,6 +28,12 @@ node --experimental-strip-types bench/calibrate.ts
 | `qwen3:8b` on a laptop (Ollama), no decision model | 0.80 | 0.80 | 2 of 8 | 82 s | 3,595 | 3 to 4 |
 | `gemini-3.5-flash-lite` + `gemini-decision-1` | 1.00 | 0.90 | 0 of 8 | 7 s | 2,641 | 2.2 |
 
+| NVIDIA `nemotron-3-ultra-550b-a55b` + `gemini-decision-1` | 1.00 | 1.00 | 0 of 8 | 31 s | 5,379 | - |
+| NVIDIA `kimi-k3.1-pro` + `gemini-decision-1` | 1.00 | 1.00 | 0 of 8 | 149 s | - | - |
+| NVIDIA `minimax-m3.1-flash` + `gemini-decision-1` | 0.86 | 1.00 | 2 of 8 | 128 s | - | - |
+
+The three NVIDIA runs are from 2026-12-08, with the rule that only a `findings` list is an answer. No model gave a reply that broke this rule. Nemotron had no failed request and all 18 runs were complete. Kimi had 39 failed requests (most were "queue overloaded" errors from NVIDIA) and 2 incomplete runs. MiniMax had 20 failed requests and 2 incomplete runs. Thus Nemotron is the first NVIDIA model in the preset. This suite is small and easy: it shows that a model is sound, not that it is good on real pull requests.
+
 `gemini-4-hydrogen` found 7 of the first 7 defects with no false positive. The run then stopped because the free tier permits 20 requests each day for this model.
 
 ## Results: decision model
@@ -86,6 +92,50 @@ The runner can continue a run on the subsequent day (`--resume`). A full run on 
 For reference, the F1 values that the benchmark data gives for other tools are: Qodo 0.64, Cubic 0.62, Augment 0.62, Greptile 0.52, Cursor Bugbot 0.51, GitHub Copilot 0.50, Claude Code 0.49, CodeRabbit 0.44. These tools use paid frontier models.
 
 **Conclusion.** With the lite model, Micronit posts few comments and most of them are correct. It finds a small part of the defects in large real pull requests. It does not find as many defects as the paid tools.
+
+## Decision model alone on real pull requests (development split)
+
+Question: can a probability from the decision model select the parts of a diff that a generative model must read, with less loss than simpler selection methods?
+
+Method (`bench/decision-eval.ts`, `bench/decision-analysis.ts`):
+
+- `bench/split.ts` holds out a fixed 30% of the 50 Martian pull requests (by a hash of the URL). All numbers below are from the other 37. The held-out part has not been used.
+- Each diff is cut into parts of 2,500 tokens or less: 489 parts, 322,994 diff tokens.
+- Detection: one Decisions API request for each part, with the four general questions and those of the 16 specific hypotheses (`bench/hypotheses.ts`) whose static test matches the part. The request does not contain a known defect.
+- Evaluation only: the decision model finds the part that holds each known defect (115 of 120 found a part) and names the hypotheses that describe it. **These labels come from the same model that does detection, and an independent check is not complete.** Read the numbers as provisional.
+- Intervals are 95%, from 2,000 bootstrap samples of pull requests.
+
+Recall of located defects when the generative model can read a fixed share of the tokens of each pull request:
+
+| Parts ranked by | 10% | 20% | 30% | 50% | 80% |
+|---|---|---|---|---|---|
+| Decision: general + specific | 45% | 55% | 67% [59, 76] | 79% | 96% |
+| Decision: 4 general questions | 45% | 58% | 64% [56, 73] | 77% | 96% |
+| Decision: selected specific hypotheses | 43% | 54% | 64% [56, 72] | 81% | 97% |
+| Static: number of risk patterns | 37% | 40% | 51% [42, 61] | 63% | 86% |
+| Smallest part first | 23% | 33% | 49% [36, 62] | 70% | 97% |
+| Largest part first | 23% | 27% | 32% [23, 42] | 52% | 79% |
+| Random | 22% | 32% | 41% [32, 51] | 59% | 87% |
+
+- The decision ranking is better than random and than largest-first at all budgets, and better than the static risk-pattern count from 20% (difference at 30%: 7 to 25 points). The intervals of these differences do not include 0.
+- The specific hypotheses give no measured advantage over the four general questions: the interval of the difference includes 0 at all budgets.
+
+Skip by threshold (highest probability of a part):
+
+| Threshold | Parts sent on | Generative tokens not sent | Recall of located defects |
+|---|---|---|---|
+| 0.10 | 462 of 489 | 2% | 100% |
+| 0.15 | 394 | 14% | 97% [94, 100] |
+| 0.20 | 314 | 29% | 90% [84, 96] |
+| 0.30 | 192 | 55% | 74% [64, 83] |
+| 0.50 | 84 | 82% | 45% [33, 57] |
+
+- **In tokens, the screen costs more than it saves.** The decision model reads each part and its questions, which is 207% of the diff tokens. The saving is in generative requests and in the daily quota of a strong model, not in the total number of tokens.
+- Hypothesis stages: the static test let the correct hypothesis be asked for 92% [87, 97] of the defects. Given that, the classifier gave it 0.2 or more for 80% and 0.3 or more for 55%. End to end: 74% and 51%.
+- Calibration: the share of parts that hold a defect increases with the score (7% at 0.1 to 0.2, 24% at 0.3 to 0.5, 57% at 0.7 to 0.9), but the scores are low: most parts that hold a defect get less than 0.5.
+- Median latency of a decision request: 248 ms (90th percentile 331 ms).
+
+Not done yet: the independent check of the labels, all 16 hypotheses on all parts, opposite questions, selection of a threshold, and the held-out measurement.
 
 ## What the results changed
 
