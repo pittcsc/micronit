@@ -6,6 +6,8 @@
  *
  * Options: --label <name>  --no-context  --no-verify  --only <substring>
  *          --min-confidence <0..1>  --prefetch (martian: download the commits only)
+ *          --split dev|heldout|all  (martian: use only that part of the pull requests; applied before --limit)
+ *          --set key=value  (repeatable: set a config field by dotted path, e.g. --set detectPasses=2 --set decision.skipBelow=0.15)
  *
  * Uses whichever provider keys are in the environment, exactly as the Action does.
  */
@@ -22,6 +24,8 @@ import { review } from "../src/review.ts";
 import type { Finding } from "../src/types.ts";
 import { makeRepo } from "../test/helpers.ts";
 import { CASES } from "./cases.ts";
+import { isHeldOut } from "./split.ts";
+import { applyOverrides } from "./util.ts";
 
 const exec = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -54,8 +58,15 @@ const { values: args } = parseArgs({
     prefetch: { type: "boolean", default: false },
     /** Continue a run with the same label: keep its finished cases, run the rest. For daily quotas. */
     resume: { type: "boolean", default: false },
+    /** Martian only: "dev" leaves out the held-out pull requests, "heldout" keeps only those. */
+    split: { type: "string", default: "all" },
+    /** key=value for a config field by dotted path. Applied after the other flags. */
+    set: { type: "string", multiple: true },
   },
 });
+if (!["dev", "heldout", "all"].includes(args.split)) throw new Error(`--split must be dev, heldout or all, got "${args.split}"`);
+// Applied once to a throwaway config, so a wrong key is reported one time and not for each case.
+const overrides = applyOverrides(defaultConfig(), args.set ?? [], (m) => console.error(`warning: ${m}`));
 
 interface CaseResult {
   name: string;
@@ -101,6 +112,7 @@ function config(): Config {
   if (args["no-triage"]) cfg.decision.triage = false;
   if (args["skip-below"]) cfg.decision.skipBelow = Number(args["skip-below"]);
   if (args.profile === "budget" || args.profile === "quality") cfg.budget = { profile: args.profile, maxUsdPerReview: Number(args["max-usd"] ?? 0), maxUsdPerPr: Number(args["max-usd"] ?? 0) };
+  applyOverrides(cfg, args.set ?? []);
   return cfg;
 }
 
@@ -240,6 +252,7 @@ async function runMartian(): Promise<CaseResult[]> {
   let all: Golden[] = [];
   for (const f of ["cal_dot_com", "discourse", "grafana", "keycloak", "sentry"]) all.push(...(JSON.parse(readFileSync(join(dir, `${f}.json`), "utf8")) as Golden[]));
   if (args.only) all = all.filter((g) => g.url.includes(args.only!));
+  if (args.split !== "all") all = all.filter((g) => isHeldOut(g.url) === (args.split === "heldout"));
   // Interleave projects so a small --limit still covers every language.
   const byProject = new Map<string, Golden[]>();
   for (const g of all) {
@@ -391,5 +404,5 @@ const summary = summarize(results);
 const label = args.label ?? `${args.suite}-${started.slice(0, 16).replace(/[:T]/g, "")}`;
 const providers = resolveProviders(config(), process.env).map((p) => `${p.name}:${p.model}`);
 mkdirSync(join(HERE, "results"), { recursive: true });
-writeFileSync(join(HERE, "results", `${label}.json`), JSON.stringify({ label, suite: args.suite, started, providers, options: { context: !args["no-context"], verify: !args["no-verify"], minConfidence: config().minConfidence }, summary, results }, null, 2));
+writeFileSync(join(HERE, "results", `${label}.json`), JSON.stringify({ label, suite: args.suite, started, providers, options: { context: !args["no-context"], verify: !args["no-verify"], minConfidence: config().minConfidence, split: args.suite === "martian" ? args.split : undefined, set: overrides }, summary, results }, null, 2));
 console.log(JSON.stringify({ label, providers, ...summary }, null, 2));
