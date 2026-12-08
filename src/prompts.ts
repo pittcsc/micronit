@@ -122,6 +122,8 @@ export interface DetectInput {
   otherFiles: string[];
   /** Index into DETECT_LENSES: 0 is the general pass. */
   lens?: number;
+  /** Defect families that a classifier scored as likely in this diff, most likely first. */
+  likely?: string[];
 }
 
 /**
@@ -167,6 +169,8 @@ ${DETECT_LENSES[i.lens ?? 0] ? `${DETECT_LENSES[i.lens ?? 0]}\n\n` : ""}Read eve
     parts.push(
       `## Static analysis hints\n${i.fence.wrap("hints", i.hints.map((h) => `${h.file}:${h.line} [${h.rule}] ${h.title}`).join("\n"))}`,
     );
+  if (i.likely?.length)
+    parts.push(`## Classifier estimate\nAn automated classifier read this diff and estimates that it probably contains a defect of this type: ${i.likely.join("; ")}. Look for it first. The classifier can be wrong: report only what you can show in the code.`);
   parts.push(`## Diff to review\n${i.fence.wrap("diff", i.diff)}`);
   parts.push("Review the diff now. Return only the JSON object.");
   return [

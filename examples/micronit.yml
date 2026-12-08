@@ -58,6 +58,7 @@ decision:
   enabled: true
   gate: 0.3      # below this probability, a candidate is dropped before the full check
   accept: 0.9    # used only if no generative model can be reached
+  triage: true   # the decision model reads the diff first and tells the detector what to look for
 
 static:
   enabled: true

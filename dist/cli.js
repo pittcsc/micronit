@@ -7497,7 +7497,7 @@ function defaultConfig() {
       maxCandidates: 15,
       maxWaitSeconds: 240
     },
-    decision: { enabled: true, gate: 0.3, accept: 0.9 },
+    decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12e3 }
   };
@@ -7637,9 +7637,10 @@ function parseConfig(text) {
   L.maxCandidates = num(limits, "max_candidates", "limits", L.maxCandidates, 1, 100);
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
   const dec = obj(root.decision, "decision");
-  unknownKeys(dec, ["enabled", "gate", "accept"], "decision");
+  unknownKeys(dec, ["enabled", "gate", "accept", "triage"], "decision");
   cfg.decision.enabled = bool(dec, "enabled", "decision", true);
   cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
+  cfg.decision.triage = bool(dec, "triage", "decision", true);
   cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
   const st = obj(root.static, "static");
   unknownKeys(st, ["enabled", "disable_rules"], "static");
@@ -7929,6 +7930,7 @@ var Router = class {
   decision;
   decisionKey = "";
   decisionFailures = 0;
+  decisionBlockedUntil = 0;
   decisionWindow = [];
   fetch;
   sleep;
@@ -7956,7 +7958,7 @@ var Router = class {
     });
   }
   get hasDecisionModel() {
-    return !!this.decision && this.decisionFailures < 2;
+    return !!this.decision && this.decisionFailures < 5;
   }
   /**
    * Probability (0..1) that the answer to a yes/no question about `input` is
@@ -7968,8 +7970,14 @@ var Router = class {
    * path to fall back to, and a missing answer is never treated as a "no".
    */
   async decide(input, instructions) {
+    return (await this.decideAll(input, { q: instructions }))?.q;
+  }
+  /** Several yes/no questions about one input, in one request: the input is sent and counted once. */
+  async decideAll(input, questions) {
+    const keys = Object.keys(questions);
+    const instructions = keys.map((k) => questions[k]).join("\n");
     const d = this.decision;
-    if (!d || this.decisionFailures >= 2) return void 0;
+    if (!d || this.decisionFailures >= 5 || this.now() < this.decisionBlockedUntil) return void 0;
     const tokens = estimateTokens(input) + estimateTokens(instructions);
     if (tokens > d.maxInputTokens) return void 0;
     if (this.usage.calls >= this.budget.maxCalls || this.usage.inputTokens + tokens > this.budget.maxInputTokens) return void 0;
@@ -7983,19 +7991,24 @@ var Router = class {
       const res = await this.fetch(d.url, {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": this.decisionKey, "user-agent": "micronit-review" },
-        body: JSON.stringify({ model: d.model, input, questions: { q: { type: "noul", instructions } } }),
+        body: JSON.stringify({ model: d.model, input, questions: Object.fromEntries(keys.map((k) => [k, { type: "noul", instructions: questions[k] }])) }),
         signal: AbortSignal.timeout(3e4),
         redirect: "error"
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const json = await res.json();
-      const p = json.answers?.q?.noul;
-      if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+      const out = {};
+      for (const k of keys) {
+        const p = json.answers?.[k]?.noul;
+        if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+        out[k] = p;
+      }
       this.decisionFailures = 0;
       this.record(`${d.model}`, json.usage?.total_input_tokens ?? tokens, 0);
-      return p;
+      return out;
     } catch (e) {
       this.decisionFailures++;
+      this.decisionBlockedUntil = this.now() + 2e3 * 2 ** this.decisionFailures;
       this.log(`decision model failed: ${redact(e.message, this.decisionKey).slice(0, 120)}`);
       return void 0;
     }
@@ -9001,6 +9014,9 @@ ${i.fence.wrap("context", i.context)}`);
       `## Static analysis hints
 ${i.fence.wrap("hints", i.hints.map((h) => `${h.file}:${h.line} [${h.rule}] ${h.title}`).join("\n"))}`
     );
+  if (i.likely?.length)
+    parts.push(`## Classifier estimate
+An automated classifier read this diff and estimates that it probably contains a defect of this type: ${i.likely.join("; ")}. Look for it first. The classifier can be wrong: report only what you can show in the code.`);
   parts.push(`## Diff to review
 ${i.fence.wrap("diff", i.diff)}`);
   parts.push("Review the diff now. Return only the JSON object.");
@@ -9167,6 +9183,20 @@ function dedupe(findings) {
   for (const f of sorted) if (!out.some((o) => overlaps(o, f) && (o.category === f.category || o.line === f.line))) out.push(f);
   return out;
 }
+var TRIAGE_TOKEN_ALLOWANCE = 3e4;
+var TRIAGE_LABELS = {
+  security: "security (injection, missing or bypassable authorization, trust in client data)",
+  logic: "behaviour (wrong condition or operator, off-by-one, missing null or empty case, lost error)",
+  concurrency: "concurrency (race, lost update, missing lock or transaction, operation not awaited)",
+  regression: "regression (behaviour that callers depend on is broken, or a safeguard was removed)"
+};
+var TRIAGE_LENS = { security: 2, logic: 1, concurrency: 2, regression: 1 };
+var TRIAGE_QUESTIONS = {
+  security: "Does this change add code with a security defect, such as injection, path traversal, a missing or bypassable authorization check, or trust in data that the client controls? Answer no if the added code is safe.",
+  logic: "Does this change add code with a behaviour defect, such as a wrong condition or operator, an off-by-one error, a missing null or empty case that realistic input reaches, or an error that is lost? Answer no if the added code behaves correctly.",
+  concurrency: "Does this change add or expose a race condition, a lost update, a missing lock or transaction, or an operation that is not awaited? Answer no if the added code is safe under concurrent use.",
+  regression: "Does this change break behaviour that existing callers depend on, or remove a safeguard that the earlier code had? Answer no if existing behaviour is preserved."
+};
 var SCREEN_QUESTION = "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.";
 function screenInput(f, fileDiff, code, context) {
   return `Claim by a code reviewer about a pull request:
@@ -9236,7 +9266,7 @@ async function review(input) {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus.has(f.path));
   targets.sort((a, b) => filePriority(a.path) - filePriority(b.path) || b.additions - a.additions);
@@ -9291,10 +9321,20 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
     stats.chunks = chunks.length;
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = /* @__PURE__ */ new Set();
+    let triageTokens = 0;
     await pool2(jobs, 3, async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
-      const messages = detectMessages({
+      const diffText = chunk.map((p) => p.diff).join("\n\n");
+      let triage;
+      if (lens === 0 && cfg.decision.triage && triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE) {
+        triageTokens += estimateTokens(diffText);
+        triage = await router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.
+
+${diffText}`, TRIAGE_QUESTIONS);
+      }
+      const ranked = triage ? Object.entries(triage).sort((a, b) => b[1] - a[1]) : [];
+      const detect = (lensIndex) => detectMessages({
         fence,
         instructions: cfg.instructions,
         title: input.title,
@@ -9303,20 +9343,30 @@ ${rendered.text}`, context, tokens: diffTokens + estimateTokens(context) + 30 })
         context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
-        lens
+        lens: lensIndex,
+        likely: ranked.filter(([, p]) => p >= 0.6).map(([k]) => TRIAGE_LABELS[k])
       });
       try {
-        const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
-        const parsed = extractJson(res.text);
-        const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
-        if (!parsed) log(`chunk ${idx + 1}: reply was not JSON; ignored`);
-        for (const raw of list) {
-          const f = validateCandidate(raw, byPath, cfg);
-          if (f === "ungrounded") stats.ungrounded++;
-          else if (f && paths.has(f.file)) candidates.push(f);
+        let found = 0;
+        for (const lensIndex of [lens, -1]) {
+          if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
+          const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0][0]] : lensIndex);
+          const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
+          const parsed = extractJson(res.text);
+          const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
+          if (!parsed) log(`chunk ${idx + 1}: reply was not JSON; ignored`);
+          for (const raw of list) {
+            const f = validateCandidate(raw, byPath, cfg);
+            if (f === "ungrounded") stats.ungrounded++;
+            else if (f && paths.has(f.file)) {
+              candidates.push(f);
+              found++;
+            }
+          }
+          if (lensIndex === -1) stats.triageRetries++;
+          for (const p of chunk) reviewed.add(p.file.path);
+          log(`chunk ${idx + 1}/${chunks.length} pass ${lensIndex === -1 ? "focused" : lens + 1} (${res.provider}): ${list.length} raw candidates${ranked[0] ? `, classifier ${ranked[0][0]} ${ranked[0][1].toFixed(2)}` : ""}`);
         }
-        for (const p of chunk) reviewed.add(p.file.path);
-        log(`chunk ${idx + 1}/${chunks.length} pass ${lens + 1} (${res.provider}): ${list.length} raw candidates`);
       } catch (e) {
         if (!stop(e)) throw e;
       }

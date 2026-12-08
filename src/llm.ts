@@ -84,6 +84,7 @@ export class Router {
   private decision?: DecisionConfig;
   private decisionKey = "";
   private decisionFailures = 0;
+  private decisionBlockedUntil = 0;
   private decisionWindow: { at: number; tokens: number }[] = [];
   private fetch: FetchFn;
   private sleep: (ms: number) => Promise<void>;
@@ -113,7 +114,7 @@ export class Router {
   }
 
   get hasDecisionModel(): boolean {
-    return !!this.decision && this.decisionFailures < 2;
+    return !!this.decision && this.decisionFailures < 5;
   }
 
   /**
@@ -126,8 +127,16 @@ export class Router {
    * path to fall back to, and a missing answer is never treated as a "no".
    */
   async decide(input: string, instructions: string): Promise<number | undefined> {
+    return (await this.decideAll(input, { q: instructions }))?.q;
+  }
+
+  /** Several yes/no questions about one input, in one request: the input is sent and counted once. */
+  async decideAll<K extends string>(input: string, questions: Record<K, string>): Promise<Record<K, number> | undefined> {
+    const keys = Object.keys(questions) as K[];
+    const instructions = keys.map((k) => questions[k]).join("\n");
     const d = this.decision;
-    if (!d || this.decisionFailures >= 2) return undefined;
+    // After a failure the model is left alone for 4s, 8s, 16s, 32s; five failures in a row end its use.
+    if (!d || this.decisionFailures >= 5 || this.now() < this.decisionBlockedUntil) return undefined;
     const tokens = estimateTokens(input) + estimateTokens(instructions);
     if (tokens > d.maxInputTokens) return undefined;
     if (this.usage.calls >= this.budget.maxCalls || this.usage.inputTokens + tokens > this.budget.maxInputTokens) return undefined;
@@ -141,19 +150,24 @@ export class Router {
       const res = await this.fetch(d.url, {
         method: "POST",
         headers: { "content-type": "application/json", "x-goog-api-key": this.decisionKey, "user-agent": "micronit-review" },
-        body: JSON.stringify({ model: d.model, input, questions: { q: { type: "noul", instructions } } }),
+        body: JSON.stringify({ model: d.model, input, questions: Object.fromEntries(keys.map((k) => [k, { type: "noul", instructions: questions[k] }])) }),
         signal: AbortSignal.timeout(30_000),
         redirect: "error",
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json = (await res.json()) as { answers?: { q?: { noul?: unknown } }; usage?: { total_input_tokens?: number } };
-      const p = json.answers?.q?.noul;
-      if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+      const json = (await res.json()) as { answers?: Record<string, { noul?: unknown } | undefined>; usage?: { total_input_tokens?: number } };
+      const out = {} as Record<K, number>;
+      for (const k of keys) {
+        const p = json.answers?.[k]?.noul;
+        if (typeof p !== "number" || !(p >= 0 && p <= 1)) throw new Error("malformed answer");
+        out[k] = p;
+      }
       this.decisionFailures = 0;
       this.record(`${d.model}`, json.usage?.total_input_tokens ?? tokens, 0);
-      return p;
+      return out;
     } catch (e) {
       this.decisionFailures++;
+      this.decisionBlockedUntil = this.now() + 2_000 * 2 ** this.decisionFailures;
       this.log(`decision model failed: ${redact((e as Error).message, this.decisionKey).slice(0, 120)}`);
       return undefined;
     }

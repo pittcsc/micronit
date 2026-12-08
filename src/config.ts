@@ -145,7 +145,7 @@ export interface Config {
    * Defaults come from bench/calibrate.ts: every real defect scored 0.92 or
    * more, and 20 of 21 false claims scored 0.25 or less.
    */
-  decision: { enabled: boolean; gate: number; accept: number };
+  decision: { enabled: boolean; gate: number; accept: number; triage: boolean };
   static: { enabled: boolean; disableRules: string[] };
   context: { enabled: boolean; maxTokens: number };
 }
@@ -196,7 +196,7 @@ export function defaultConfig(): Config {
       maxCandidates: 15,
       maxWaitSeconds: 240,
     },
-    decision: { enabled: true, gate: 0.3, accept: 0.9 },
+    decision: { enabled: true, gate: 0.3, accept: 0.9, triage: true },
     static: { enabled: true, disableRules: [] },
     context: { enabled: true, maxTokens: 12_000 },
   };
@@ -354,9 +354,10 @@ export function parseConfig(text: string | undefined): Config {
   L.maxWaitSeconds = num(limits, "max_wait_seconds", "limits", L.maxWaitSeconds, 0, 3600);
 
   const dec = obj(root.decision, "decision");
-  unknownKeys(dec, ["enabled", "gate", "accept"], "decision");
+  unknownKeys(dec, ["enabled", "gate", "accept", "triage"], "decision");
   cfg.decision.enabled = bool(dec, "enabled", "decision", true);
   cfg.decision.gate = num(dec, "gate", "decision", cfg.decision.gate, 0, 0.9);
+  cfg.decision.triage = bool(dec, "triage", "decision", true);
   cfg.decision.accept = num(dec, "accept", "decision", cfg.decision.accept, 0.5, 0.99);
 
   const st = obj(root.static, "static");

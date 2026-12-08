@@ -45,6 +45,20 @@ The lowest score of a true claim was 0.92. The 31 questions used 22,895 input to
 
 On the Martian suite the separation is less clear. True findings had scores from 0.58 to 0.99. One true candidate had a score of 0.13 and was dropped.
 
+### Decision model on a diff
+
+`bench/triage.ts` gives the decision model only the diff of each local case and asks 4 questions, one for each type of defect. The result is the highest of the 4 probabilities.
+
+| Cases | Highest probability |
+|---|---|
+| 9 of the 10 cases with a defect | 0.89 to 0.98 |
+| 1 case with a defect (the cause is in a different file) | 0.31 |
+| The 8 correct cases | 0.05 to 0.56 |
+
+The type with the highest probability was the correct type in 8 of the 9 cases. The 18 cases used 73 requests and 21,814 input tokens. One request with 4 questions gives the same answers and counts the input one time.
+
+Micronit uses this as a hint for detection (`decision.triage`). The effect on the Martian suite is not measured yet.
+
 ## Results: Martian suite
 
 Model: `gemini-3.5-flash-lite` for detection and verification, `gemini-decision-1` as the first check.

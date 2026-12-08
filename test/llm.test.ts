@@ -11,7 +11,7 @@ const p2 = provider({ name: "p2", baseUrl: "https://p2.example/v1", apiKeyEnv: "
 /** Virtual clock: sleeping advances time instantly. */
 function clock() {
   let t = 1_000_000;
-  return { now: () => t, sleep: async (ms: number) => void (t += ms), elapsed: () => t - 1_000_000 };
+  return { now: () => t, sleep: async (ms: number) => void (t += ms), elapsed: () => t - 1_000_000, advance: (ms: number) => void (t += ms) };
 }
 
 test("uses the first provider and sends its key only to its own host", async () => {
@@ -163,11 +163,17 @@ test("a decision that cannot be had is undefined, never a guess", async () => {
   assert.equal(await new Router([provider()], budget, {}, { decision: DECISION }).decide("x", "q"), undefined);
   // Malformed answers and errors; after two failures it is no longer asked.
   const bad = decisionFetch((n) => (n === 1 ? { noul: "yes" } : { status: 500 }));
-  const r = new Router([provider()], budget, env, { fetch: bad.fetch, decision: DECISION });
+  const c = clock();
+  const r = new Router([provider()], budget, env, { fetch: bad.fetch, decision: DECISION, ...c });
+  // A failure is followed by a pause; five failures in a row end its use.
+  for (let i = 0; i < 5; i++) {
+    assert.equal(await r.decide("x", "q"), undefined);
+    assert.equal(await r.decide("x", "q"), undefined);
+    assert.equal(bad.calls.length, i + 1);
+    c.advance(120_000);
+  }
   assert.equal(await r.decide("x", "q"), undefined);
-  assert.equal(await r.decide("x", "q"), undefined);
-  assert.equal(await r.decide("x", "q"), undefined);
-  assert.equal(bad.calls.length, 2);
+  assert.equal(bad.calls.length, 5);
   assert.equal(r.hasDecisionModel, false);
   // Over its own rate limit, over its input size, or over the run budget: no call is made.
   const ok = decisionFetch(() => ({ noul: 0.5 }));

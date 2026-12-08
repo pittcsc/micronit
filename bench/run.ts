@@ -41,6 +41,7 @@ const { values: args } = parseArgs({
     "lookup-rounds": { type: "string" },
     "chunk-tokens": { type: "string" },
     passes: { type: "string" },
+    "no-triage": { type: "boolean", default: false },
     /** "model" asks a generative model; "decision" asks the decision model about each pair. */
     judge: { type: "string", default: "model" },
     /** Use only providers whose name starts with this, e.g. "ollama". */
@@ -79,6 +80,7 @@ function config(): Config {
   if (args["lookup-rounds"]) cfg.maxLookupRounds = Number(args["lookup-rounds"]);
   if (args["chunk-tokens"]) cfg.detectChunkTokens = Number(args["chunk-tokens"]);
   if (args.passes) cfg.detectPasses = Number(args.passes);
+  if (args["no-triage"]) cfg.decision.triage = false;
   return cfg;
 }
 

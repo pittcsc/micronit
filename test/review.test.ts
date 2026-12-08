@@ -233,7 +233,7 @@ test("the decision-model gate drops a candidate before the generative verifier i
     const f = (async (url: string | URL | Request, init?: RequestInit) =>
       String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
     const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
-    const cfg = { ...defaultConfig(), decision: { enabled: true, gate, accept: 0.9 } };
+    const cfg = { ...defaultConfig(), decision: { enabled: true, gate, accept: 0.9, triage: false } };
     const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.equal(res.findings.length, expectFindings, `p=${p} gate=${gate}`);
     assert.equal(chat.calls.filter(isVerify).length, expectVerifyCalls);
@@ -251,10 +251,32 @@ test("when the generative verifier is unreachable, the decision model alone deci
     const f = (async (url: string | URL | Request, init?: RequestInit) =>
       String(url).endsWith("/decisions") ? new Response(JSON.stringify({ answers: { q: { noul: p } }, usage: { total_input_tokens: 10 } })) : chat.fetch(url, init)) as typeof fetch;
     const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
-    const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: r });
+    const cfg = { ...defaultConfig(), decision: { ...defaultConfig().decision, triage: false } };
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: cfg, router: r });
     assert.equal(res.findings.length, expectFindings, `p=${p}`);
     assert.deepEqual([res.stats.decisionOnly, res.stats.unverified], expectFindings ? [1, 0] : [0, 1]);
     // The run says that the full check did not happen.
     assert.match(res.stats.incomplete ?? "", /decision model alone/);
+  }
+});
+
+test("the classifier estimate reaches the detector, and a sure classifier earns one focused retry", async () => {
+  const { repo, files, headRef } = await setup();
+  const decision = { url: "https://d.example/decisions", model: "dec-1", apiKeyEnv: "P1_KEY", rpm: 100, tpm: 1_000_000, maxInputTokens: 50_000 };
+  for (const [top, expectDetectCalls] of [[0.96, 2], [0.7, 1]] as const) {
+    // The detector finds nothing on its first request.
+    const chat = fakeFetch((c, n) => ({ content: isVerify(c) ? verdict("confirmed", 0.9) : JSON.stringify({ findings: n === 1 ? [] : [candidate()] }) }));
+    const f = (async (url: string | URL | Request, init?: RequestInit) => {
+      if (!String(url).endsWith("/decisions")) return chat.fetch(url, init);
+      const keys = Object.keys(JSON.parse(String(init?.body)).questions);
+      return new Response(JSON.stringify({ answers: Object.fromEntries(keys.map((k) => [k, { noul: k === "concurrency" ? top : k === "q" ? 0.95 : 0.05 }])), usage: { total_input_tokens: 10 } }));
+    }) as typeof fetch;
+    const r = new Router([provider()], { maxInputTokens: 200_000, maxOutputTokens: 20_000, maxCalls: 20, maxWaitSeconds: 0 }, { P1_KEY: "k" }, { fetch: f, decision });
+    const res = await review({ repo, headRef, files, title: "t", description: "", config: defaultConfig(), router: r });
+    const detectCalls = chat.calls.filter((c) => !isVerify(c));
+    assert.equal(detectCalls.length, expectDetectCalls, `top=${top}`);
+    assert.match(JSON.stringify(detectCalls[0]!.body), /Classifier estimate[^"]*concurrency/);
+    assert.doesNotMatch(JSON.stringify(detectCalls[0]!.body), /Classifier estimate[^"]*security \(/);
+    assert.deepEqual([res.findings.length, res.stats.triageRetries], top > 0.9 ? [1, 1] : [0, 0]);
   }
 });

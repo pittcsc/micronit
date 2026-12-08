@@ -141,6 +141,7 @@ To set your own list of models for one provider, use `fallback_models` in `.micr
 
 With a Gemini key, Micronit uses the Gemini Decisions API (`gemini-decision-1`) for questions that have a yes or no answer:
 
+- Does this diff contain a defect, and of which type (security, behaviour, concurrency, regression)? Micronit gives the answer to the first model call as a hint. If the probability is 0.9 or more and the first model call finds nothing, Micronit makes one more call that looks only for that type. Set `decision.triage: false` to stop this.
 - Is this possible defect real? Micronit drops the possible defect if the probability is less than `decision.gate` (default 0.3).
 - Did the new commit correct this earlier finding?
 

@@ -35,6 +35,8 @@ export interface ReviewStats {
   decisionOnly: number;
   /** Candidates that no model could check; they are not published. */
   unverified: number;
+  /** Second detection requests made because the classifier was nearly sure and the first found nothing. */
+  triageRetries: number;
   /** Candidates dropped by the decision-model pre-screen. */
   screened: number;
   /** Extra lookups the verifier asked for. */
@@ -195,6 +197,25 @@ interface Verdict {
   evidence: string;
 }
 
+/** Input tokens a run may spend on classifier estimates. The free tier has a per-minute token limit. */
+const TRIAGE_TOKEN_ALLOWANCE = 30_000;
+const TRIAGE_LABELS = {
+  security: "security (injection, missing or bypassable authorization, trust in client data)",
+  logic: "behaviour (wrong condition or operator, off-by-one, missing null or empty case, lost error)",
+  concurrency: "concurrency (race, lost update, missing lock or transaction, operation not awaited)",
+  regression: "regression (behaviour that callers depend on is broken, or a safeguard was removed)",
+};
+/** The focused detection pass (index into DETECT_LENSES) for each family. */
+const TRIAGE_LENS = { security: 2, logic: 1, concurrency: 2, regression: 1 };
+
+/** Yes/no questions about a diff, one for each family of defect. */
+export const TRIAGE_QUESTIONS = {
+  security: "Does this change add code with a security defect, such as injection, path traversal, a missing or bypassable authorization check, or trust in data that the client controls? Answer no if the added code is safe.",
+  logic: "Does this change add code with a behaviour defect, such as a wrong condition or operator, an off-by-one error, a missing null or empty case that realistic input reaches, or an error that is lost? Answer no if the added code behaves correctly.",
+  concurrency: "Does this change add or expose a race condition, a lost update, a missing lock or transaction, or an operation that is not awaited? Answer no if the added code is safe under concurrent use.",
+  regression: "Does this change break behaviour that existing callers depend on, or remove a safeguard that the earlier code had? Answer no if existing behaviour is preserved.",
+};
+
 export const SCREEN_QUESTION =
   "Is the claim a real defect that this change introduces or exposes, that is present in the code shown, and that a maintainer would want corrected before merge? Answer no if the code shown already prevents it, if the claim misreads the code, or if it is a matter of style or preference.";
 
@@ -264,7 +285,7 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
   const fence = new Fence();
   const retriever = new ContextRetriever(input.repo, input.headRef);
   const byPath = new Map(input.files.map((f) => [f.path, f]));
-  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
+  const stats: ReviewStats = { filesReviewed: 0, filesSkipped: [], chunks: 0, candidates: 0, ungrounded: 0, triageRetries: 0, decisionOnly: 0, unverified: 0, screened: 0, lookups: 0, verified: 0, rejected: 0, staticDirect: 0, staticHints: 0 };
 
   let targets = input.files.filter((f) => !f.binary && f.status !== "deleted" && f.additions > 0);
   if (input.focus) targets = targets.filter((f) => input.focus!.has(f.path));
@@ -335,10 +356,20 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
 
     const jobs = chunks.flatMap((chunk, idx) => Array.from({ length: cfg.detectPasses }, (_, lens) => ({ chunk, idx, lens })));
     const reviewed = new Set<string>();
+    let triageTokens = 0;
     await pool(jobs, 3, async ({ chunk, idx, lens }) => {
       if (stats.incomplete) return;
       const paths = new Set(chunk.map((p) => p.file.path));
-      const messages = detectMessages({
+      // The decision model reads the diff first. Its estimate tells the detector what to
+      // look for, and decides if an empty answer deserves a second, focused request.
+      const diffText = chunk.map((p) => p.diff).join("\n\n");
+      let triage: Record<keyof typeof TRIAGE_QUESTIONS, number> | undefined;
+      if (lens === 0 && cfg.decision.triage && triageTokens + estimateTokens(diffText) <= TRIAGE_TOKEN_ALLOWANCE) {
+        triageTokens += estimateTokens(diffText);
+        triage = await router.decideAll(`Diff of a pull request. Numbered lines are the new file; "+" marks added lines, "-" removed lines.\n\n${diffText}`, TRIAGE_QUESTIONS);
+      }
+      const ranked = triage ? (Object.entries(triage) as [keyof typeof TRIAGE_QUESTIONS, number][]).sort((a, b) => b[1] - a[1]) : [];
+      const detect = (lensIndex: number) => detectMessages({
         fence,
         instructions: cfg.instructions,
         title: input.title,
@@ -347,9 +378,15 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
         context: chunk.map((p) => p.context).filter(Boolean).join("\n\n"),
         hints: hints.filter((h) => paths.has(h.file)),
         otherFiles: input.files.filter((f) => !paths.has(f.path)).map((f) => safePath(f.path)),
-        lens,
+        lens: lensIndex,
+        likely: ranked.filter(([, p]) => p >= 0.6).map(([k]) => TRIAGE_LABELS[k]),
       });
       try {
+        let found = 0;
+        for (const lensIndex of [lens, -1]) {
+          // Second request: only when the first found nothing and the classifier is nearly sure.
+          if (lensIndex === -1 && (found > 0 || !ranked[0] || ranked[0][1] < cfg.decision.accept)) break;
+          const messages = detect(lensIndex === -1 ? TRIAGE_LENS[ranked[0]![0]] : lensIndex);
         const res = await router.chat({ messages, schema: DETECT_SCHEMA, stage: "detect" });
         const parsed = extractJson(res.text) as { findings?: unknown } | undefined;
         const list = Array.isArray(parsed?.findings) ? parsed.findings.slice(0, 8) : [];
@@ -358,10 +395,15 @@ export async function review(input: ReviewInput): Promise<ReviewResult> {
           const f = validateCandidate(raw as RawCandidate, byPath, cfg);
           // A candidate for a file outside this chunk was not derived from its diff.
           if (f === "ungrounded") stats.ungrounded++;
-          else if (f && paths.has(f.file)) candidates.push(f);
+          else if (f && paths.has(f.file)) {
+            candidates.push(f);
+            found++;
+          }
         }
+        if (lensIndex === -1) stats.triageRetries++;
         for (const p of chunk) reviewed.add(p.file.path);
-        log(`chunk ${idx + 1}/${chunks.length} pass ${lens + 1} (${res.provider}): ${list.length} raw candidates`);
+        log(`chunk ${idx + 1}/${chunks.length} pass ${lensIndex === -1 ? "focused" : lens + 1} (${res.provider}): ${list.length} raw candidates${ranked[0] ? `, classifier ${ranked[0][0]} ${ranked[0][1].toFixed(2)}` : ""}`);
+        }
       } catch (e) {
         if (!stop(e)) throw e;
       }
