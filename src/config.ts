@@ -111,9 +111,12 @@ export const PROVIDER_PRESETS: Record<string, ProviderConfig> = {
     baseUrl: "https://integrate.api.nvidia.com/v1",
     // Listed by the NVIDIA API on 2026-12-08. Free developer access is for
     // trial and development; read NVIDIA's terms before production use.
-    model: "moonshotai/kimi-k3.1-pro",
+    // Measured on the local suite: the two models found the same defects, but
+    // Nemotron took 31 s for each pull request with no failed request, and Kimi
+    // took 149 s with 39 failed requests. See docs/BENCHMARK.md.
+    model: "nvidia/nemotron-3-ultra-550b-a55b",
     tier: "strong",
-    fallbackModels: [{ model: "nvidia/nemotron-3-ultra-550b-a55b", tier: "strong" }],
+    fallbackModels: [{ model: "moonshotai/kimi-k3.1-pro", tier: "strong" }],
     apiKeyEnv: "NVIDIA_API_KEY",
     // Measured: a reasoning model here took 24 seconds for a very small request.
     timeoutSeconds: 300,
