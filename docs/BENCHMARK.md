@@ -315,6 +315,23 @@ Difference from the baseline: recall -5.0 [-12.2, +2.3], precision +0.7 [-8.1, +
 
 The decision model stays on. It does not make the reviews worse, and it moves a part of the work from generative requests to short decision requests. The data do not show that it makes the reviews better.
 
+### Review with and without codebase context (2026-12-09)
+
+One run reviewed the same 20 pull requests with `--no-context`. In this run, a detection request has the diff only. The verifier can still ask for code (61 lookups, and 63 in the baseline).
+
+| Configuration | Caught | Recall | Findings | Precision | Complete reviews | Candidates | Generative requests | Generative tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| With context (baseline) | 24 | 40.0% | 72 | 50.0% | 19 of 20 | 110 | 202 | 1.00x |
+| Without context | 19 | 31.7% | 53 | 60.4% | 19 of 20 | 89 | 170 | 0.65x |
+
+Difference from the baseline: recall -8.3 [-23.7, +7.7], precision +10.4 [-9.0, +29.5] percentage points.
+
+- With context, detection raised 27 of the 60 known defects. Without context, it raised 21.
+- With context, detection raised more candidates (110 and 89), and more of them were false. Context costs 35% of the generative tokens.
+- The intervals include zero. On 20 pull requests, the data do not confirm that context increases recall. The direction agrees with the purpose of context: more defects found for more tokens.
+
+Context stays on. A user who wants fewer tokens and fewer comments can set `context.enabled: false`.
+
 ### The defects that the reviewer reported (2026-12-09)
 
 In the 20 baseline reviews, 36 published findings agreed with a known defect. A generative model raised all 36. No static rule raised one. The categories were: logic 23, regression 5, concurrency 4, performance 2, security 1, and data integrity 1.
@@ -363,4 +380,4 @@ Neither model is usable for review on the free endpoint. Nemotron stays the revi
 - The Budget and Quality profiles with paid models. This measurement needs an OpenRouter key.
 - A full Martian run with a strong model. The free quota of 20 requests each day is not sufficient for 50 pull requests in one day. Use `--limit` to run a part of the suite.
 - Three detection passes (`review.detect_passes: 3`). The run stopped when the daily quota of the lite model was used. The default stays at 1.
-- The effect of codebase context and of verifier lookups on the Martian suite (`--no-context`, `--lookup-rounds 0`).
+- The effect of verifier lookups on the Martian suite (`--lookup-rounds 0`).

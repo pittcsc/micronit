@@ -336,6 +336,7 @@ Options of the runner:
 - On 20 real pull requests with 60 known defects, the precision was 0.50 and the recall was 0.40. Recall mode gave the same result (0.48 and 0.42).
 - Detection requests of half the size gave no improvement on those 20 pull requests (precision 0.58, recall 0.33), and 6 reviews stopped at the default limits. The default size did not change.
 - Without the decision model, the same 20 pull requests gave a precision of 0.51 and a recall of 0.35, with 10% more generative requests. The difference from the review with the decision model is not confirmed.
+- Without codebase context, the same 20 pull requests gave a precision of 0.60 and a recall of 0.32, with 35% fewer generative tokens. The difference is not confirmed. Context stays on.
 
 ## Development
 
