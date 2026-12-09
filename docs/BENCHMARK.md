@@ -224,6 +224,36 @@ Decision: the defaults do not change. `detect_passes` stays at 1 and `detect_mod
 
 Limits: 10 pull requests from one split, one run for each configuration, and a model decided which findings agree with the known defects. In a check by hand of 3 findings that the judge counted as false on one pull request, 2 were real defects. Thus the precision in the table is possibly too low.
 
+### Recall mode on 20 pull requests (2026-12-09)
+
+The baseline and recall mode then reviewed 10 more pull requests from the development split, for a total of 20 pull requests with 60 known defects.
+
+| Configuration | Caught | Recall | Findings | Precision | F1 | Completion | Median s/PR | Generative tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | 24 | 40.0% | 72 | 50.0% | 44.4% | 95% | 345 | 1.00x |
+| Recall mode | 25 | 41.7% | 83 | 48.2% | 44.7% | 90% | 424 | 1.04x |
+
+Difference from the baseline: recall +1.7 [-8.0, +11.9], precision -1.8 [-12.4, +8.6], F1 +0.2 [-8.4, +9.4] percentage points.
+
+Recall mode gives no improvement that the benchmark can measure. The apparent gain on the first 10 pull requests (+6.5 points) did not continue. `detect_mode` stays at `balanced`.
+
+### Skipping parts with a low decision score (2026-12-09)
+
+One run reviewed the first 10 pull requests with `decision.skip_below: 0.15`, the threshold that was frozen before the held-out measurement.
+
+| Configuration | Caught | Recall | Findings | Precision | Median s/PR | Generative tokens |
+|---|---:|---:|---:|---:|---:|---:|
+| Baseline | 14 | 45.2% | 37 | 56.8% | 594 | 1.00x |
+| Skip below 0.15 | 12 | 38.7% | 29 | 72.4% | 335 | 0.85x |
+
+Difference from the baseline: recall -6.5 [-33.3, +18.8], precision +15.7 [-7.4, +31.8] percentage points.
+
+- The threshold skipped 2 of 21 parts. These pull requests were selected because they contain defects, so few parts have a low score.
+- Two skipped parts cannot cause 8 fewer findings. Most of the difference is the variation between two runs of the same reviewer. On 10 pull requests, this variation is approximately 2 defects.
+- The baseline ran before the change that puts a service with a recent failure after the other services. The run with the threshold ran after it. Thus the time difference does not come from the threshold only.
+
+`decision.skip_below` stays off. Its use is to save requests on pull requests with no defect, and this sample has none.
+
 ## What the results changed
 
 | Measurement | Change |

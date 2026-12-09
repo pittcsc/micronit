@@ -333,6 +333,7 @@ Options of the runner:
 - On the Martian suite, the same models had a precision of 0.58 and a recall of 0.10. The paid tools in that benchmark find more defects.
 - On 10 real pull requests from the Martian suite with 31 known defects, the strong free model (Nemotron) had a precision of 0.57 and a recall of 0.45. The median time was approximately 10 minutes for each pull request.
 - Recall mode, a second detection pass, and a second detection model gave no confirmed improvement on those 10 pull requests. The last two used 1.3 to 1.6 times the tokens. The defaults did not change.
+- On 20 real pull requests with 60 known defects, the precision was 0.50 and the recall was 0.40. Recall mode gave the same result (0.48 and 0.42).
 
 ## Development
 
