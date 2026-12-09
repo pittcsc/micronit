@@ -278,7 +278,24 @@ Recall for each severity of the known defect (baseline, published findings):
 
 For critical and high defects together, the recall is 11 of 19 (58%). Some of the low defects that the reviewer did not report are items that it does not report by design: a typographical error in a name, a redundant operator, and a missing changelog entry.
 
-27 defects were raised by neither the baseline nor recall mode: 4 high, 13 medium, and 10 low. Many of them are one-line errors in large pull requests, for example a check that treats 0 as absent and a wrong key name. The largest pull request (approximately 200,000 input tokens, 6 known defects) had 1 defect raised. The next measurement uses smaller detection requests (`review.detect_chunk_tokens: 6000`) on the same 20 pull requests.
+27 defects were raised by neither the baseline nor recall mode: 4 high, 13 medium, and 10 low. Many of them are one-line errors in large pull requests, for example a check that treats 0 as absent and a wrong key name. The largest pull request (approximately 200,000 input tokens, 6 known defects) had 1 defect raised. The next section gives the measurement with smaller detection requests.
+
+### Smaller detection requests (2026-12-09)
+
+One run reviewed the same 20 pull requests with `review.detect_chunk_tokens: 6000`, half of the default value.
+
+| Configuration | Caught | Recall | Findings | Precision | Complete reviews | Median s/PR | Generative requests | Generative tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline (12,000) | 24 | 40.0% | 72 | 50.0% | 19 of 20 | 345 | 202 | 1.00x |
+| 6,000 | 20 | 33.3% | 50 | 58.0% | 14 of 20 | 343 | 219 | 0.90x |
+
+Difference from the baseline: recall -6.7 [-19.6, +6.3], precision +8.0 [-8.2, +23.0] percentage points.
+
+- Detection raised 22 of the 60 known defects. The baseline raised 27. Smaller requests did not find the one-line defects that the baseline did not find.
+- Smaller requests make more requests, and each request can use its full output allowance. 6 reviews stopped at the default limit of 40 requests or 40,000 output tokens. The baseline had 1 such review.
+- The intervals include zero. The result does not show that smaller requests are worse. It shows no improvement, and it shows more incomplete reviews with the default limits.
+
+`review.detect_chunk_tokens` stays at 12,000.
 
 ## What the results changed
 
