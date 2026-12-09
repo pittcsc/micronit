@@ -297,6 +297,24 @@ Difference from the baseline: recall -6.7 [-19.6, +6.3], precision +8.0 [-8.2, +
 
 `review.detect_chunk_tokens` stays at 12,000.
 
+### Review with and without the decision model (2026-12-09)
+
+One run reviewed the same 20 pull requests with `decision.enabled: false`. The limits for requests and tokens were the same as for the baseline. Without the decision model, a generative model does all of the verification, and no gate drops a candidate before verification.
+
+| Configuration | Caught | Recall | Findings | Precision | Complete reviews | Generative requests | Decision requests | Generative tokens |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| With the decision model (baseline) | 24 | 40.0% | 72 | 50.0% | 19 of 20 | 202 | 151 | 1.00x |
+| Without the decision model | 21 | 35.0% | 67 | 50.7% | 18 of 20 | 223 | 0 | 1.08x |
+
+Difference from the baseline: recall -5.0 [-12.2, +2.3], precision +0.7 [-8.1, +11.3] percentage points.
+
+- The intervals include zero. On this sample, the decision model gives no confirmed increase in recall or in precision.
+- Without the decision model, the generative verifier dropped 9 true candidates. With it, the gate and the verifier dropped 6.
+- Without the decision model, the reviewer used 21 more generative requests (10%) and 8% more generative tokens. The 151 decision requests are short and have no generated text.
+- The times of the two runs are not comparable. The computer went to sleep during the second run.
+
+The decision model stays on. It does not make the reviews worse, and it moves a part of the work from generative requests to short decision requests. The data do not show that it makes the reviews better.
+
 ## What the results changed
 
 | Measurement | Change |
