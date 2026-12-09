@@ -254,6 +254,32 @@ Difference from the baseline: recall -6.5 [-33.3, +18.8], precision +15.7 [-7.4,
 
 `decision.skip_below` stays off. Its use is to save requests on pull requests with no defect, and this sample has none.
 
+### Where the reviewer loses defects (2026-12-09)
+
+The 20 baseline reviews show the step at which each of the 60 known defects was lost.
+
+| Step | Known defects that remain |
+|---|---:|
+| In the 20 pull requests | 60 |
+| Raised by detection | 27 |
+| Passed the decision gate | 25 |
+| Published after verification | 24 |
+
+Detection loses 33 of the 36 defects that the reviewer does not report. The gate and the verification step lose 3. Recall mode raised 28. Thus work on the gate or on verification cannot increase recall much. Detection is the step to improve.
+
+Recall for each severity of the known defect (baseline, published findings):
+
+| Severity in the benchmark | Reported | Recall |
+|---|---:|---:|
+| Critical | 3 of 3 | 100% |
+| High | 8 of 16 | 50% |
+| Medium | 8 of 24 | 33% |
+| Low | 5 of 17 | 29% |
+
+For critical and high defects together, the recall is 11 of 19 (58%). Some of the low defects that the reviewer did not report are items that it does not report by design: a typographical error in a name, a redundant operator, and a missing changelog entry.
+
+27 defects were raised by neither the baseline nor recall mode: 4 high, 13 medium, and 10 low. Many of them are one-line errors in large pull requests, for example a check that treats 0 as absent and a wrong key name. The largest pull request (approximately 200,000 input tokens, 6 known defects) had 1 defect raised. The next measurement uses smaller detection requests (`review.detect_chunk_tokens: 6000`) on the same 20 pull requests.
+
 ## What the results changed
 
 | Measurement | Change |
