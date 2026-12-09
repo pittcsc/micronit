@@ -315,6 +315,26 @@ Difference from the baseline: recall -5.0 [-12.2, +2.3], precision +0.7 [-8.1, +
 
 The decision model stays on. It does not make the reviews worse, and it moves a part of the work from generative requests to short decision requests. The data do not show that it makes the reviews better.
 
+### The defects that the reviewer reported (2026-12-09)
+
+In the 20 baseline reviews, 36 published findings agreed with a known defect. A generative model raised all 36. No static rule raised one. The categories were: logic 23, regression 5, concurrency 4, performance 2, security 1, and data integrity 1.
+
+Examples:
+
+| Pull request | Finding |
+|---|---|
+| `grafana/grafana#103633` | A collision of keys in the denial cache lets one resource use the authorization result of a different resource. |
+| `grafana/grafana#103633` | The denial cache is not cleared when a permission is granted, so a permitted user gets a denial. |
+| `calcom/cal.com#10967` | The signature of `createEvent` in the calendar interface changed, but the implementations did not. |
+| `calcom/cal.com#8087` | A `forEach` with an asynchronous callback does not wait for the deletions. |
+| `discourse-graphite#3` | A race condition in `BlockedEmail.should_block?` loses updates to `match_count`. |
+| `discourse-graphite#3` | The lookup of blocked email addresses is case-sensitive. |
+| `sentry-greptile#3` | The cache key uses a Python hash that is different in each worker process, so workers do not share cache entries. |
+| `keycloak/keycloak#32918` | The cached and uncached paths of `getForLogin` return different model types. |
+| `getsentry/sentry#93824` | A restart of a shard does not stop the old process. |
+
+These defects need the meaning of the code. A linter does not report them.
+
 ### Other free models for detection (2026-12-09)
 
 Two more models from the free NVIDIA catalog were tried as the review model, because the settings above gave no improvement with Nemotron.
