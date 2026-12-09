@@ -195,6 +195,35 @@ Conclusion for this step: the decision score is a better order for a limited gen
 
 Not done yet: the generative comparison (recall mode, two passes) on the development pull requests.
 
+## Detection settings on real pull requests (development split, 2026-12-08)
+
+Four configurations reviewed the same 10 pull requests from the development split. These pull requests have 31 known defects. The only service was NVIDIA, and the strong model for detection was Nemotron. A decision model compared each finding with the known defects. The held-out split was not used.
+
+| Configuration | Settings | Caught | Recall | Findings | Precision | F1 | Completion | Median s/PR | Generative tokens |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Baseline | Defaults | 14 | 45.2% | 37 | 56.8% | 50.3% | 100% | 594 | 1.00x |
+| Recall mode | `detect_mode: recall` | 16 | 51.6% | 49 | 53.1% | 52.3% | 100% | 450 | 0.99x |
+| Two passes | Recall mode, `detect_passes: 2`, and `detect_pass_context: mixed` | 14 | 45.2% | 40 | 57.5% | 50.6% | 90% | 522 | 1.31x |
+| Two models | Two passes, `detect_pass_models: different`, and Kimi as the second model | 15 | 48.4% | 48 | 56.3% | 52.0% | 90% | 808 | 1.59x |
+
+Difference from the baseline in percentage points, with a 95% interval (paired bootstrap over the pull requests, 2,000 samples):
+
+| Configuration | Recall | Precision | F1 |
+|---|---:|---:|---:|
+| Recall mode | +6.5 [-6.3, +18.8] | -3.7 [-17.3, +8.6] | +2.0 [-8.0, +13.6] |
+| Two passes | +0.0 [-19.4, +23.3] | +0.7 [-14.9, +20.7] | +0.3 [-16.4, +21.0] |
+| Two models | +3.2 [-20.6, +30.4] | -0.5 [-19.6, +18.9] | +1.7 [-18.1, +24.2] |
+
+What the results show:
+
+- All intervals include zero. With 10 pull requests, the benchmark cannot show that one configuration is better than the baseline.
+- Two passes and two models used 1.31 and 1.59 times the tokens of the baseline. Each of them did not complete one review in ten, and each of them needed more than one attempt to get 10 results. The second model, Kimi, frequently gave `503` replies or no reply in the time limit.
+- Recall mode caught 2 more defects for the same number of tokens and gave 12 more findings. The difference is not confirmed.
+
+Decision: the defaults do not change. `detect_passes` stays at 1 and `detect_mode` stays at `balanced`. The other settings stay as experiments.
+
+Limits: 10 pull requests from one split, one run for each configuration, and a model decided which findings agree with the known defects. In a check by hand of 3 findings that the judge counted as false on one pull request, 2 were real defects. Thus the precision in the table is possibly too low.
+
 ## What the results changed
 
 | Measurement | Change |
