@@ -315,6 +315,17 @@ Difference from the baseline: recall -5.0 [-12.2, +2.3], precision +0.7 [-8.1, +
 
 The decision model stays on. It does not make the reviews worse, and it moves a part of the work from generative requests to short decision requests. The data do not show that it makes the reviews better.
 
+### Other free models for detection (2026-12-09)
+
+Two more models from the free NVIDIA catalog were tried as the review model, because the settings above gave no improvement with Nemotron.
+
+| Model | Result |
+|---|---|
+| `mistralai/mistral-large-4-1t-a52b` | A request with a 39-token prompt took 78 seconds and used its 200 output tokens on reasoning. In a review of real pull requests, each detection request stopped at the time limit of approximately 10 minutes. No pull request was completed. |
+| `z-ai/glm-5.3-flash` | A request with a 39-token prompt gave no reply in 90 seconds. |
+
+Neither model is usable for review on the free endpoint. Nemotron stays the review model for NVIDIA. A stronger detection model is available only from a paid provider, and that measurement is not done (see "Not measured").
+
 ## What the results changed
 
 | Measurement | Change |
@@ -329,6 +340,7 @@ The decision model stays on. It does not make the reviews worse, and it moves a 
 
 ## Not measured
 
+- The Budget and Quality profiles with paid models. This measurement needs an OpenRouter key.
 - A full Martian run with a strong model. The free quota of 20 requests each day is not sufficient for 50 pull requests in one day. Use `--limit` to run a part of the suite.
 - Three detection passes (`review.detect_passes: 3`). The run stopped when the daily quota of the lite model was used. The default stays at 1.
 - The effect of codebase context and of verifier lookups on the Martian suite (`--no-context`, `--lookup-rounds 0`).
